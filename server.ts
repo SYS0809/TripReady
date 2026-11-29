@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
-import { GoogleGenAI, Type } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 dotenv.config();
 
@@ -37,25 +37,146 @@ function getGenAIClient(): GoogleGenAI {
   });
 }
 
+function extractErrorDetails(error: unknown): {
+  status?: number;
+  code?: string;
+  message: string;
+} {
+  const errObj = error as Record<string, any> | undefined;
+  const rawMessage =
+    error instanceof Error
+      ? error.message
+      : typeof errObj?.message === 'string'
+        ? errObj.message
+        : 'AI request failed';
+
+  let parsedMessage = rawMessage;
+  let parsedStatus: number | undefined =
+    typeof errObj?.status === 'number' ? errObj.status : undefined;
+  let parsedCode: string | undefined =
+    typeof errObj?.code === 'string' ? errObj.code : undefined;
+
+  const trimmed = rawMessage.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const json = JSON.parse(trimmed);
+      const inner = json?.error ?? json;
+      if (typeof inner?.message === 'string') parsedMessage = inner.message;
+      if (typeof inner?.code === 'number') parsedStatus = inner.code;
+      if (typeof inner?.status === 'string') parsedCode = inner.status;
+    } catch {
+      // Keep rawMessage if JSON.parse fails
+    }
+  }
+
+  return { status: parsedStatus, code: parsedCode, message: parsedMessage };
+}
+
+function isTransientHighDemandError(error: unknown): boolean {
+  const { status, code, message } = extractErrorDetails(error);
+  return (
+    status === 503 ||
+    status === 500 ||
+    status === 502 ||
+    status === 504 ||
+    code === 'UNAVAILABLE' ||
+    /503|UNAVAILABLE|high demand|overloaded|temporarily/i.test(message)
+  );
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const TEXT_MODEL_CASCADE = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+
+async function generateContentWithRetry(
+  ai: GoogleGenAI,
+  request: {
+    contents: string;
+    config: Record<string, any>;
+    isValidJson?: (parsed: any) => boolean;
+  }
+) {
+  let lastError: unknown;
+
+  for (const model of TEXT_MODEL_CASCADE) {
+    const maxAttempts = 2;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const config =
+          model === 'gemini-4-hydrogen'
+            ? { ...request.config, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+            : request.config;
+        const response = await ai.models.generateContent({
+          model,
+          contents: request.contents,
+          config,
+        });
+        const text = (response.text ?? '').trim();
+        const parsed = JSON.parse(text || 'null');
+        if (request.isValidJson && !request.isValidJson(parsed)) {
+          throw new Error(`Incomplete structured response from ${model}`);
+        }
+        return parsed;
+      } catch (err) {
+        lastError = err;
+        const transient =
+          isTransientHighDemandError(err) ||
+          (err instanceof Error &&
+            /Incomplete structured response|Unexpected end of JSON|Unexpected token/i.test(
+              err.message
+            ));
+        console.warn(
+          `Gemini call failed (model=${model}, attempt=${attempt}/${maxAttempts}, transient=${transient}):`,
+          extractErrorDetails(err).message
+        );
+        if (!transient) {
+          throw err;
+        }
+        if (attempt < maxAttempts) {
+          await sleep(750 * attempt + Math.floor(Math.random() * 250));
+        }
+      }
+    }
+  }
+
+  throw lastError;
+}
+
 function handleGeminiError(res: express.Response, error: unknown) {
   console.error('Gemini API error:', error);
-  const msg = error instanceof Error ? error.message : 'AI request failed';
-  if (msg.includes('GEMINI_API_KEY')) {
+  const { status, code, message } = extractErrorDetails(error);
+
+  if (message.includes('GEMINI_API_KEY')) {
     return res.status(503).json({
       error: 'Gemini API key is not configured. Check Settings > Secrets.',
     });
   }
-  if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) {
+  if (
+    status === 503 ||
+    code === 'UNAVAILABLE' ||
+    /503|UNAVAILABLE|high demand|overloaded/i.test(message)
+  ) {
+    return res.status(503).json({
+      error:
+        'Gemini AI is temporarily experiencing high demand. Please wait a few seconds and try again.',
+    });
+  }
+  if (status === 429 || code === 'RESOURCE_EXHAUSTED' || /429|RESOURCE_EXHAUSTED/i.test(message)) {
     return res.status(429).json({
       error: 'Gemini API rate limit reached. Please wait a moment and try again.',
     });
   }
-  if (msg.includes('403') || msg.includes('PERMISSION_DENIED') || msg.includes('API_KEY_INVALID')) {
-    return res.status(403).json({
+  if (
+    status === 403 ||
+    status === 400 ||
+    code === 'PERMISSION_DENIED' ||
+    /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(message)
+  ) {
+    return res.status(status === 400 ? 400 : 403).json({
       error: 'Gemini API authentication failed. Verify GEMINI_API_KEY in Settings > Secrets.',
     });
   }
-  return res.status(500).json({ error: msg });
+  return res.status(500).json({ error: message || 'AI request failed. Please try again.' });
 }
 
 async function startServer() {
@@ -110,15 +231,26 @@ Requirements:
 - Pair each day with a weather forecast and a weather-aware outfit (top, bottom, footwear, outerwear, accessory) plus specific local cultural/venue dress-code rules.
 - Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const raw = await generateContentWithRetry(ai, {
         contents: prompt,
+        isValidJson: (parsed) =>
+          Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length > 0),
         config: {
           systemInstruction:
             'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
           responseMimeType: 'application/json',
           responseSchema: {
             type: Type.OBJECT,
+            required: [
+              'title',
+              'destination',
+              'days',
+              'packingItems',
+              'shoppingItems',
+              'bookings',
+              'documents',
+              'expenses',
+            ],
             properties: {
               title: { type: Type.STRING },
               destination: { type: Type.STRING },
@@ -126,6 +258,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['dayNumber', 'date', 'city', 'headline', 'weather', 'stops', 'outfit'],
                   properties: {
                     dayNumber: { type: Type.INTEGER },
                     date: { type: Type.STRING },
@@ -133,6 +266,7 @@ Requirements:
                     headline: { type: Type.STRING },
                     weather: {
                       type: Type.OBJECT,
+                      required: ['condition', 'highC', 'lowC', 'rainChancePct', 'humidityPct', 'summary'],
                       properties: {
                         condition: { type: Type.STRING },
                         highC: { type: Type.NUMBER },
@@ -146,6 +280,17 @@ Requirements:
                       type: Type.ARRAY,
                       items: {
                         type: Type.OBJECT,
+                        required: [
+                          'timeBlock',
+                          'timeLabel',
+                          'title',
+                          'category',
+                          'locationName',
+                          'lat',
+                          'lng',
+                          'transitNote',
+                          'estimatedCostUsd',
+                        ],
                         properties: {
                           timeBlock: { type: Type.STRING },
                           timeLabel: { type: Type.STRING },
@@ -162,6 +307,16 @@ Requirements:
                     },
                     outfit: {
                       type: Type.OBJECT,
+                      required: [
+                        'title',
+                        'vibe',
+                        'top',
+                        'bottom',
+                        'footwear',
+                        'outerwear',
+                        'accessory',
+                        'dressCodeRule',
+                      ],
                       properties: {
                         title: { type: Type.STRING },
                         vibe: { type: Type.STRING },
@@ -180,6 +335,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['name', 'category', 'quantity', 'assignee'],
                   properties: {
                     name: { type: Type.STRING },
                     category: { type: Type.STRING },
@@ -193,6 +349,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['name', 'retailer', 'priceUsd', 'linkedDayNumber', 'assignee', 'productNote'],
                   properties: {
                     name: { type: Type.STRING },
                     retailer: { type: Type.STRING },
@@ -207,6 +364,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['title', 'category', 'provider', 'pnrCode', 'checkInLabel', 'checkOutLabel', 'location', 'status', 'costUsd'],
                   properties: {
                     title: { type: Type.STRING },
                     category: { type: Type.STRING },
@@ -224,6 +382,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['title', 'subtitle', 'requiredFor', 'dueLabel', 'assignee'],
                   properties: {
                     title: { type: Type.STRING },
                     subtitle: { type: Type.STRING },
@@ -237,6 +396,7 @@ Requirements:
                 type: Type.ARRAY,
                 items: {
                   type: Type.OBJECT,
+                  required: ['title', 'category', 'plannedUsd', 'actualUsd', 'paidBy'],
                   properties: {
                     title: { type: Type.STRING },
                     category: { type: Type.STRING },
@@ -251,8 +411,6 @@ Requirements:
           },
         },
       });
-
-      const raw = JSON.parse((response.text ?? '{}').trim());
       const slugBase = destination
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')
@@ -448,9 +606,12 @@ User request: "${requestPrompt}"
 
 Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/bottom/footwear/outerwear/accessory/dressCodeRule for Day ${dayNumber || 1}) and 'missing_gear' (shoppable gear items from Amazon, Uniqlo, Myntra, or Decathlon with realistic USD prices).`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
+      const items = await generateContentWithRetry(ai, {
         contents: prompt,
+        isValidJson: (parsed) =>
+          Array.isArray(parsed) &&
+          parsed.length > 0 &&
+          parsed.some((s: any) => Boolean(s?.title && s?.rationale && (s?.outfitPatch || s?.gearItem))),
         config: {
           systemInstruction:
             'Provide concise, practical, weather-accurate outfit swaps and packable gear recommendations in JSON.',
@@ -459,13 +620,18 @@ Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/botto
             type: Type.ARRAY,
             items: {
               type: Type.OBJECT,
+              required: ['type', 'dayNumber', 'title', 'rationale'],
               properties: {
-                type: { type: Type.STRING },
+                type: {
+                  type: Type.STRING,
+                  description: "Must be 'outfit_swap' or 'missing_gear'.",
+                },
                 dayNumber: { type: Type.INTEGER },
                 title: { type: Type.STRING },
                 rationale: { type: Type.STRING },
                 outfitPatch: {
                   type: Type.OBJECT,
+                  required: ['title', 'top', 'bottom', 'footwear', 'outerwear', 'dressCodeRule'],
                   properties: {
                     title: { type: Type.STRING },
                     top: { type: Type.STRING },
@@ -478,6 +644,7 @@ Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/botto
                 },
                 gearItem: {
                   type: Type.OBJECT,
+                  required: ['name', 'retailer', 'priceUsd', 'productNote', 'category'],
                   properties: {
                     name: { type: Type.STRING },
                     retailer: { type: Type.STRING },
@@ -491,8 +658,6 @@ Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/botto
           },
         },
       });
-
-      const items = JSON.parse((response.text ?? '[]').trim());
       const suggestions = (Array.isArray(items) ? items : []).map(
         (s: Record<string, any>, idx: number) => ({
           id: `sty-${Date.now()}-${idx}`,

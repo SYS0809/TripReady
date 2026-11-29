@@ -54,7 +54,13 @@ export const PlanTripModal: React.FC<PlanTripModalProps> = ({
           currency,
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: Record<string, any> = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        data = { error: rawText };
+      }
       if (!res.ok) {
         throw new Error(data.error || 'Could not generate trip.');
       }
@@ -202,8 +208,15 @@ export const PlanTripModal: React.FC<PlanTripModalProps> = ({
 
         <form onSubmit={handleGenerateWithAI} className="p-6 space-y-4">
           {error && (
-            <div className="rounded-xl bg-[#FF385C]/10 border border-[#FF385C]/30 px-4 py-2.5 text-xs text-[#222222]">
-              {error}
+            <div className="rounded-xl bg-[#FF385C]/10 border border-[#FF385C]/30 px-4 py-2.5 text-xs text-[#222222] flex items-center justify-between gap-3">
+              <span>{error}</span>
+              <button
+                type="submit"
+                disabled={loading}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-white border border-[#EBEBEB] font-semibold text-[#222222] hover:bg-[#F7F7F7] cursor-pointer"
+              >
+                Try Again
+              </button>
             </div>
           )}
 
