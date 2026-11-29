@@ -7,11 +7,13 @@ import {
   useMap,
   useMapsLibrary,
 } from '@vis.gl/react-google-maps';
-import { MapPin, Navigation, Layers } from 'lucide-react';
+import { MapPin, Navigation, Layers, ExternalLink } from 'lucide-react';
 import type { ItineraryStop, TripDay } from '../types/trip';
 
 interface TripMapPanelProps {
   mapsApiKey: string;
+  mapsConfigReady?: boolean;
+  mapsAuthError?: boolean;
   days: TripDay[];
   activeDayNumber: number | null; // null = show all days
   selectedStopId: string | null;
@@ -100,6 +102,8 @@ const RoutePolylinesLayer: React.FC<{
 
 export const TripMapPanel: React.FC<TripMapPanelProps> = ({
   mapsApiKey,
+  mapsConfigReady = true,
+  mapsAuthError = false,
   days,
   activeDayNumber,
   selectedStopId,
@@ -198,7 +202,7 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
       </div>
 
       {/* Google Map Canvas */}
-      {mapsApiKey ? (
+      {mapsApiKey && !mapsAuthError ? (
         <APIProvider apiKey={mapsApiKey} language="en" region="US">
           <GoogleMap
             defaultCenter={defaultCenter}
@@ -274,7 +278,7 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
             )}
           </GoogleMap>
         </APIProvider>
-      ) : (
+      ) : !mapsConfigReady ? (
         <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
           <div className="w-12 h-12 rounded-2xl bg-white border border-[#EBEBEB] flex items-center justify-center mb-3">
             <MapPin className="w-5 h-5 text-[#FF385C]" />
@@ -285,6 +289,79 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
           <p className="text-sm text-[#717171] mt-1 max-w-xs">
             Connecting Google Maps pins and multi-day route lines for {days.length} days.
           </p>
+        </div>
+      ) : (
+        <div className="flex-1 flex flex-col pt-24 pb-6 px-5 overflow-y-auto workspace-scroll">
+          <div className="rounded-2xl bg-white border border-[#EBEBEB] p-4 mb-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-[#FF385C]/10 flex items-center justify-center shrink-0">
+                <MapPin className="w-4 h-4 text-[#FF385C]" />
+              </div>
+              <div className="min-w-0">
+                <p className="font-display text-sm font-bold text-[#222222]">
+                  {mapsAuthError
+                    ? 'Interactive Map Key Not Authorized for This Domain'
+                    : 'Interactive Map Key Not Configured'}
+                </p>
+                <p className="text-xs text-[#717171] mt-1 leading-relaxed">
+                  {mapsAuthError
+                    ? 'Ensure your GOOGLE_MAPS_API_KEY allows this domain referrer in Google Cloud Console. Use the interactive stop links below to open pins directly in Google Maps.'
+                    : 'Add VITE_GOOGLE_MAPS_API_KEY or GOOGLE_MAPS_API_KEY in your deployment environment variables and redeploy to render live map tiles.'}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            {visibleStops.map((item) => {
+              const isSelected = item.stop.id === selectedStopId;
+              const mapsHref = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                `${item.stop.lat},${item.stop.lng}`
+              )}`;
+              return (
+                <div
+                  key={item.stop.id}
+                  onClick={() => onSelectStop(item.stop.id, item.dayNumber)}
+                  className={`rounded-xl bg-white border p-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'border-[#FF385C] ring-1 ring-[#FF385C]/25'
+                      : 'border-[#EBEBEB] hover:border-[#222222]/30'
+                  }`}
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <span
+                      className="px-2 py-1 rounded-full text-white font-mono-tabular text-xs font-bold shrink-0"
+                      style={{ backgroundColor: isSelected ? '#FF385C' : item.dayColor }}
+                    >
+                      {item.dayNumber}.{item.orderIndex}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#222222] truncate">
+                        {item.stop.title}
+                      </p>
+                      <p className="text-[11px] text-[#717171] truncate">
+                        Day {item.dayNumber} · {item.stop.locationName} (
+                        <span className="font-mono-tabular">
+                          {item.stop.lat.toFixed(3)}, {item.stop.lng.toFixed(3)}
+                        </span>
+                        )
+                      </p>
+                    </div>
+                  </div>
+                  <a
+                    href={mapsHref}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-[#EBEBEB] text-[11px] font-semibold text-[#222222] hover:bg-[#F7F7F7]"
+                  >
+                    Open
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

@@ -77,24 +77,39 @@ export default function App() {
   const [mapsApiKey, setMapsApiKey] = useState<string>(
     () => import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
   );
+  const [mapsConfigReady, setMapsConfigReady] = useState<boolean>(
+    () => Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY)
+  );
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+  const [mapsAuthError, setMapsAuthError] = useState(false);
 
-  // Listen for Google Maps Demo Key quota exceeded events
+  // Listen for Google Maps Platform Demo Key quota & auth failure events
   useEffect(() => {
     const onQuota = () => setMapsQuotaExceeded(true);
+    const onAuth = () => setMapsAuthError(true);
     window.addEventListener('gmp-quota-exceeded', onQuota);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuota);
+    window.addEventListener('gmp-auth-error', onAuth);
+    return () => {
+      window.removeEventListener('gmp-quota-exceeded', onQuota);
+      window.removeEventListener('gmp-auth-error', onAuth);
+    };
   }, []);
 
   // Fetch fallback Maps key from server if not bundled in VITE_GOOGLE_MAPS_API_KEY
   useEffect(() => {
-    if (mapsApiKey) return;
+    if (mapsApiKey) {
+      setMapsConfigReady(true);
+      return;
+    }
     fetch('/api/maps-config')
-      .then((r) => r.json())
-      .then((d) => {
-        if (d.mapsApiKey) setMapsApiKey(d.mapsApiKey);
+      .then((r) => (r.ok ? r.json() : {}))
+      .then((d: Record<string, any>) => {
+        if (d?.mapsApiKey) setMapsApiKey(String(d.mapsApiKey));
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setMapsConfigReady(true);
+      });
   }, [mapsApiKey]);
 
   // Sync URL popstate for ?trip=...&view=share
@@ -227,7 +242,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-white text-[#222222] lg:overflow-hidden">
-      {/* Demo Key Quota Banner (if triggered) */}
+      {/* Demo Key Quota or Auth Banner (if triggered) */}
       {mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
@@ -241,6 +256,15 @@ export default function App() {
               maps developer site
             </a>{' '}
             for instructions to update your account.
+          </span>
+        </div>
+      )}
+      {!mapsQuotaExceeded && mapsAuthError && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps failed to authorize this domain or key. Ensure your{' '}
+            <span className="font-semibold">GOOGLE_MAPS_API_KEY</span> allows this site&apos;s HTTP
+            referrer in Google Cloud Console.
           </span>
         </div>
       )}
@@ -469,6 +493,8 @@ export default function App() {
           <aside className="no-print w-full lg:w-[42%] h-[380px] lg:h-full shrink-0">
             <TripMapPanel
               mapsApiKey={mapsApiKey}
+              mapsConfigReady={mapsConfigReady}
+              mapsAuthError={mapsAuthError}
               days={activeTrip.days}
               activeDayNumber={activeDayNumber}
               selectedStopId={selectedStopId}
