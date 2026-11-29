@@ -1,0 +1,6 @@
+{
+  "name": "TripReady",
+  "description": "All-in-one travel planning, weather-aware wardrobe styling, packing, and multi-currency budget workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,536 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Check,
+  Search,
+  ShoppingBag,
+  Sparkles,
+  Plus,
+  Minus,
+  ShieldAlert,
+  Shirt,
+  Sun,
+  CloudRain,
+  Wind,
+} from 'lucide-react';
+import type {
+  PackingCategory,
+  PackingItem,
+  Trip,
+} from '../types/trip';
+import { formatMoney } from '../utils/tripLogic';
+
+interface OutfitsPackingViewProps {
+  trip: Trip;
+  onToggleOutfitFinalized: (dayId: string) => void;
+  onTogglePackingItem: (itemId: string) => void;
+  onUpdatePackingQty: (itemId: string, delta: number) => void;
+  onAddPackingItem: (item: Omit<PackingItem, 'id'>) => void;
+  onToggleShoppingPurchased: (shoppingItemId: string) => void;
+  onOpenStylistForDay: (dayNumber: number) => void;
+}
+
+type SubTab = 'outfits' | 'packing' | 'shopping';
+
+export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
+  trip,
+  onToggleOutfitFinalized,
+  onTogglePackingItem,
+  onUpdatePackingQty,
+  onAddPackingItem,
+  onToggleShoppingPurchased,
+  onOpenStylistForDay,
+}) => {
+  const [subTab, setSubTab] = useState<SubTab>('outfits');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [selectedAssignee, setSelectedAssignee] = useState<string>('All');
+  const [selectedCategory, setSelectedCategory] = useState<string>('All');
+
+  const [newItemName, setNewItemName] = useState('');
+  const [newItemCategory, setNewItemCategory] = useState<PackingCategory>('Clothing');
+  const [newItemAssignee, setNewItemAssignee] = useState<string>(
+    trip.companions[0]?.name ?? 'Shared'
+  );
+
+  const packingDoneCount = trip.packingItems.filter((p) => p.packed).length;
+  const packingProgressPct =
+    trip.packingItems.length === 0
+      ? 0
+      : Math.round((packingDoneCount / trip.packingItems.length) * 100);
+
+  const filteredPacking = useMemo(() => {
+    return trip.packingItems.filter((item) => {
+      const matchesQuery = item.name
+        .toLowerCase()
+        .includes(searchQuery.trim().toLowerCase());
+      const matchesAssignee =
+        selectedAssignee === 'All' || item.assignee === selectedAssignee;
+      const matchesCategory =
+        selectedCategory === 'All' || item.category === selectedCategory;
+      return matchesQuery && matchesAssignee && matchesCategory;
+    });
+  }, [trip.packingItems, searchQuery, selectedAssignee, selectedCategory]);
+
+  const handleAddPackingSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newItemName.trim()) return;
+    onAddPackingItem({
+      name: newItemName.trim(),
+      category: newItemCategory,
+      quantity: 1,
+      assignee: newItemAssignee,
+      packed: false,
+    });
+    setNewItemName('');
+  };
+
+  const unpurchasedCount = trip.shoppingItems.filter((s) => !s.purchased).length;
+
+  return (
+    <div className="space-y-6 pb-14">
+      <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#EBEBEB] pb-4">
+        <div>
+          <h1 className="font-display text-2xl font-bold text-[#222222] tracking-tight">
+            Wardrobe, Packing &amp; Gear
+          </h1>
+          <p className="text-sm text-[#717171] mt-1">
+            Weather-paired looks with cultural dress-code notes and shoppable packing lists.
+          </p>
+        </div>
+
+        {/* Segmented Sub-Tab Controls */}
+        <div
+          role="tablist"
+          aria-label="Outfits and packing tabs"
+          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F7F7F7] border border-[#EBEBEB]"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'outfits'}
+            onClick={() => setSubTab('outfits')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'outfits'
+                ? 'bg-white text-[#222222] shadow-sm'
+                : 'text-[#717171] hover:text-[#222222]'
+            }`}
+          >
+            Day Outfits ({trip.days.filter((d) => d.outfit.finalized).length}/{trip.days.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'packing'}
+            onClick={() => setSubTab('packing')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'packing'
+                ? 'bg-white text-[#222222] shadow-sm'
+                : 'text-[#717171] hover:text-[#222222]'
+            }`}
+          >
+            Packing ({packingDoneCount}/{trip.packingItems.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'shopping'}
+            onClick={() => setSubTab('shopping')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              subTab === 'shopping'
+                ? 'bg-white text-[#222222] shadow-sm'
+                : 'text-[#717171] hover:text-[#222222]'
+            }`}
+          >
+            Shop Gear ({unpurchasedCount} left)
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: Weather-Aware Day Outfits */}
+      {subTab === 'outfits' && (
+        <div className="space-y-6">
+          {trip.days.map((day) => {
+            const WeatherIcon =
+              day.weather.condition === 'Tropical Showers'
+                ? CloudRain
+                : day.weather.condition === 'Breezy'
+                  ? Wind
+                  : Sun;
+            return (
+              <article
+                key={day.id}
+                className="rounded-2xl border border-[#EBEBEB] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
+              >
+                {/* Editorial 4:3 Flat-Lay Visual Preview */}
+                <div className="lg:col-span-5 relative bg-[#F7F7F7] min-h-[220px]">
+                  <img
+                    src={day.outfit.imageUrl}
+                    alt={`${day.outfit.title} flat-lay preview`}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover aspect-[4/3] lg:aspect-auto"
+                  />
+                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-[#222222] text-xs font-semibold shadow-sm flex items-center gap-1.5">
+                    <span
+                      className="w-2 h-2 rounded-full"
+                      style={{ backgroundColor: day.color }}
+                    />
+                    Day {day.dayNumber} · {day.city}
+                  </div>
+                </div>
+
+                {/* Outfit Breakdown & Dress Code */}
+                <div className="lg:col-span-7 p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <p className="text-xs text-[#717171] inline-flex items-center gap-1.5">
+                          <WeatherIcon className="w-3.5 h-3.5" />
+                          {day.weather.condition} · {day.weather.highC}°C ·{' '}
+                          {day.weather.rainChancePct}% rain
+                        </p>
+                        <h2 className="font-display text-lg font-bold text-[#222222] mt-0.5">
+                          {day.outfit.title}
+                        </h2>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => onToggleOutfitFinalized(day.id)}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          day.outfit.finalized
+                            ? 'bg-[#008A05]/10 text-[#008A05] border border-[#008A05]/25'
+                            : 'bg-[#F7F7F7] text-[#222222] border border-[#EBEBEB] hover:bg-[#EBEBEB]'
+                        }`}
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {day.outfit.finalized ? 'Look Finalized' : 'Finalize Look'}
+                      </button>
+                    </div>
+
+                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 mt-4 text-xs">
+                      <div>
+                        <dt className="text-[#717171]">Top</dt>
+                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.top}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#717171]">Bottom</dt>
+                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.bottom}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#717171]">Footwear</dt>
+                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.footwear}</dd>
+                      </div>
+                      <div>
+                        <dt className="text-[#717171]">Outerwear</dt>
+                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.outerwear}</dd>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <dt className="text-[#717171]">Accessories</dt>
+                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.accessory}</dd>
+                      </div>
+                    </dl>
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-[#F7F7F7] border border-[#EBEBEB] px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
+                      <ShieldAlert className="w-4 h-4 text-[#FF385C] shrink-0 mt-0.5" />
+                      <p className="text-[#222222] leading-relaxed">
+                        <span className="font-semibold">Dress code: </span>
+                        {day.outfit.dressCodeRule}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-xs text-[#717171] inline-flex items-center gap-1">
+                        <Shirt className="w-3.5 h-3.5" />
+                        {day.outfit.vibe}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onOpenStylistForDay(day.dayNumber)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Ask AI Stylist for swap
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* TAB 2: Smart Packing Checklist */}
+      {subTab === 'packing' && (
+        <div className="space-y-5">
+          {/* Live Progress Card */}
+          <div className="rounded-2xl border border-[#EBEBEB] bg-white p-5">
+            <div className="flex items-center justify-between gap-4">
+              <div>
+                <p className="text-xs text-[#717171]">Packing Progress</p>
+                <p className="font-display text-xl font-bold text-[#222222] tabular-nums mt-0.5">
+                  {packingDoneCount} of {trip.packingItems.length} items packed ({packingProgressPct}%)
+                </p>
+              </div>
+              <span className="font-mono-tabular text-sm font-bold text-[#FF385C]">
+                {packingProgressPct}%
+              </span>
+            </div>
+            <div className="w-full h-2 rounded-full bg-[#F7F7F7] overflow-hidden mt-3">
+              <div
+                className="h-full rounded-full bg-[#FF385C] transition-all duration-300"
+                style={{ width: `${packingProgressPct}%` }}
+              />
+            </div>
+          </div>
+
+          {/* Search & Filter Bar */}
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[200px]">
+              <Search className="w-4 h-4 text-[#717171] absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search packing items..."
+                aria-label="Search packing items"
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222] placeholder:text-[#717171]"
+              />
+            </div>
+
+            <select
+              aria-label="Filter by companion"
+              value={selectedAssignee}
+              onChange={(e) => setSelectedAssignee(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
+            >
+              <option value="All">All travelers</option>
+              <option value="Shared">Shared</option>
+              {trip.companions.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+
+            <select
+              aria-label="Filter by category"
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
+            >
+              <option value="All">All categories</option>
+              <option value="Clothing">Clothing</option>
+              <option value="Footwear">Footwear</option>
+              <option value="Tech & Gear">Tech &amp; Gear</option>
+              <option value="Toiletries">Toiletries</option>
+              <option value="Documents & Money">Documents &amp; Money</option>
+            </select>
+          </div>
+
+          {/* Add Packing Item Form */}
+          <form
+            onSubmit={handleAddPackingSubmit}
+            className="flex flex-wrap items-center gap-2 rounded-2xl border border-[#EBEBEB] bg-[#F7F7F7] p-3"
+          >
+            <input
+              type="text"
+              placeholder="Add item to pack (e.g., Motion sickness bands)"
+              value={newItemName}
+              onChange={(e) => setNewItemName(e.target.value)}
+              className="flex-1 min-w-[200px] px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
+            />
+            <select
+              aria-label="New packing item category"
+              value={newItemCategory}
+              onChange={(e) => setNewItemCategory(e.target.value as PackingCategory)}
+              className="px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
+            >
+              <option value="Clothing">Clothing</option>
+              <option value="Footwear">Footwear</option>
+              <option value="Tech & Gear">Tech &amp; Gear</option>
+              <option value="Toiletries">Toiletries</option>
+              <option value="Documents & Money">Documents &amp; Money</option>
+            </select>
+            <select
+              aria-label="Assign packing item to"
+              value={newItemAssignee}
+              onChange={(e) => setNewItemAssignee(e.target.value)}
+              className="px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
+            >
+              <option value="Shared">Shared</option>
+              {trip.companions.map((c) => (
+                <option key={c.id} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#222222] text-white text-xs font-semibold hover:bg-black cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Item
+            </button>
+          </form>
+
+          {/* Checklist Rows */}
+          {filteredPacking.length === 0 ? (
+            <div className="rounded-2xl border border-[#EBEBEB] p-8 text-center">
+              <p className="text-sm font-semibold text-[#222222]">
+                No packing items match your filter.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setSelectedAssignee('All');
+                  setSelectedCategory('All');
+                }}
+                className="mt-2 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
+              >
+                Reset filters
+              </button>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-[#EBEBEB] bg-white divide-y divide-[#EBEBEB]">
+              {filteredPacking.map((item) => (
+                <div
+                  key={item.id}
+                  className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[#F7F7F7]/50 transition-colors"
+                >
+                  <label className="flex items-center gap-3 flex-1 min-w-0 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={item.packed}
+                      onChange={() => onTogglePackingItem(item.id)}
+                      className="w-4 h-4 rounded accent-[#FF385C] cursor-pointer"
+                    />
+                    <div className="min-w-0">
+                      <p
+                        className={`text-sm font-medium truncate ${
+                          item.packed ? 'line-through text-[#717171]' : 'text-[#222222]'
+                        }`}
+                      >
+                        {item.name}
+                      </p>
+                      <p className="text-xs text-[#717171]">
+                        {item.category} · {item.assignee}
+                        {item.linkedDayNumber ? ` · Day ${item.linkedDayNumber}` : ''}
+                      </p>
+                    </div>
+                  </label>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePackingQty(item.id, -1)}
+                      aria-label={`Decrease quantity for ${item.name}`}
+                      className="w-7 h-7 rounded-lg border border-[#EBEBEB] flex items-center justify-center text-[#222222] hover:bg-[#F7F7F7] cursor-pointer"
+                    >
+                      <Minus className="w-3 h-3" />
+                    </button>
+                    <span className="font-mono-tabular text-xs font-semibold w-6 text-center text-[#222222]">
+                      {item.quantity}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdatePackingQty(item.id, 1)}
+                      aria-label={`Increase quantity for ${item.name}`}
+                      className="w-7 h-7 rounded-lg border border-[#EBEBEB] flex items-center justify-center text-[#222222] hover:bg-[#F7F7F7] cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: Shoppable Missing Gear List */}
+      {subTab === 'shopping' && (
+        <div className="space-y-4">
+          <div className="rounded-2xl bg-[#F7F7F7] border border-[#EBEBEB] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-semibold text-[#222222]">
+                Missing Gear Linked to Your Itinerary
+              </p>
+              <p className="text-xs text-[#717171]">
+                Clicking &ldquo;Mark Purchased&rdquo; automatically logs the item as an Actual expense in Budget.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenStylistForDay(2)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#EBEBEB] text-xs font-semibold text-[#222222] hover:bg-[#EBEBEB]/50 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#FF385C]" />
+              Find missing gear with AI
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3">
+            {trip.shoppingItems.map((item) => (
+              <div
+                key={item.id}
+                className={`rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+                  item.purchased
+                    ? 'border-[#EBEBEB] bg-[#F7F7F7]/60'
+                    : 'border-[#EBEBEB] bg-white'
+                }`}
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#717171]">
+                    <span className="font-semibold text-[#222222]">{item.retailer}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>Day {item.linkedDayNumber}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>For {item.assignee}</span>
+                  </div>
+                  <h3
+                    className={`font-display text-base font-bold ${
+                      item.purchased ? 'line-through text-[#717171]' : 'text-[#222222]'
+                    }`}
+                  >
+                    {item.name}
+                  </h3>
+                  <p className="text-xs text-[#717171]">{item.productNote}</p>
+                </div>
+
+                <div className="flex items-center justify-between sm:justify-end gap-4 shrink-0">
+                  <span className="font-mono-tabular text-base font-bold text-[#222222]">
+                    {formatMoney(item.priceUsd, trip.displayCurrency)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onToggleShoppingPurchased(item.id)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      item.purchased
+                        ? 'bg-[#008A05]/10 text-[#008A05] border border-[#008A05]/25'
+                        : 'bg-[#FF385C] hover:bg-[#E03050] text-white'
+                    }`}
+                  >
+                    {item.purchased ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Purchased (In Budget)
+                      </>
+                    ) : (
+                      <>
+                        <ShoppingBag className="w-3.5 h-3.5" />
+                        Mark Purchased
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
