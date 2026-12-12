@@ -31,6 +31,7 @@ import { ShareableGuideView } from './components/ShareableGuideView';
 import { PlanTripModal } from './components/PlanTripModal';
 import { AIStylistDrawer } from './components/AIStylistDrawer';
 import { HomePage } from './components/HomePage';
+import { setWardrobeChoice, toggleWardrobePacked } from './utils/wardrobe';
 
 const STORAGE_KEY = 'tripready_trips_v1';
 
@@ -422,6 +423,12 @@ export default function App() {
             {activeSection === 'outfits' && (
               <OutfitsPackingView
                 trip={activeTrip}
+                onSetWardrobeChoice={(travelerId, piece, status) =>
+                  updateActiveTrip((prev) => setWardrobeChoice(prev, travelerId, piece, status))
+                }
+                onToggleWardrobePacked={(travelerId, key) =>
+                  updateActiveTrip((prev) => toggleWardrobePacked(prev, travelerId, key))
+                }
                 onToggleOutfitFinalized={(dayId) =>
                   updateActiveTrip((prev) => ({
                     ...prev,

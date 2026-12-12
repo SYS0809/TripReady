@@ -1,3 +1,5 @@
+import type { WardrobeChoice } from "../utils/wardrobe";
+
 export type CurrencyCode = 'USD' | 'MYR' | 'INR' | 'EUR' | 'GBP' | 'SGD';
 
 export type WorkspaceSection =
@@ -161,6 +163,7 @@ export interface Trip {
   displayCurrency: CurrencyCode;
   companions: Companion[];
   days: TripDay[];
+  wardrobeChoices?: WardrobeChoice[];
   packingItems: PackingItem[];
   shoppingItems: ShoppingItem[];
   bookings: BookingItem[];
