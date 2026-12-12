@@ -9,7 +9,10 @@ interface PlanTripModalProps {
   onCreateTrip: (trip: Trip) => void;
 }
 
-export const PlanTripModal: React.FC<PlanTripModalProps> = ({
+export const PlanTripModal: React.FC<PlanTripModalProps> = (props) =>
+  props.isOpen ? <PlanTripModalContent {...props} /> : null;
+
+const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
   isOpen,
   onClose,
   onCreateTrip,
