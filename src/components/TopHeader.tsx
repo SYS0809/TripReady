@@ -4,6 +4,7 @@ import type { Trip, ReadinessBreakdown, WorkspaceSection } from '../types/trip';
 import { formatDateRange } from '../utils/tripLogic';
 
 interface TopHeaderProps {
+  onGoHome: () => void;
   trips: Trip[];
   activeTrip: Trip;
   readiness: ReadinessBreakdown;
@@ -13,6 +14,7 @@ interface TopHeaderProps {
 }
 
 export const TopHeader: React.FC<TopHeaderProps> = ({
+  onGoHome,
   trips,
   activeTrip,
   readiness,
@@ -38,7 +40,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       {/* Zone 1: Brand Wordmark */}
       <button
         type="button"
-        onClick={() => onNavigateSection('overview')}
+        onClick={onGoHome}
         className="flex items-center gap-2.5 text-left shrink-0 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#222222] rounded-lg"
       >
         <span className="w-9 h-9 rounded-xl bg-[#FF385C] text-white flex items-center justify-center" aria-hidden="true">
