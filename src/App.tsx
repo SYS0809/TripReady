@@ -30,6 +30,7 @@ import { BudgetView } from './components/BudgetView';
 import { ShareableGuideView } from './components/ShareableGuideView';
 import { PlanTripModal } from './components/PlanTripModal';
 import { AIStylistDrawer } from './components/AIStylistDrawer';
+import { HomePage } from './components/HomePage';
 
 const STORAGE_KEY = 'tripready_trips_v1';
 
@@ -66,19 +67,23 @@ export default function App() {
     return MALAYSIA_TRIP.id;
   });
   const [isShareMode, setIsShareMode] = useState<boolean>(initialUrl.isShare);
-  const [activeSection, setActiveSection] = useState<WorkspaceSection>('overview');
+  const [activeSection, setActiveSection] =
+    useState<WorkspaceSection>('overview');
   const [activeDayNumber, setActiveDayNumber] = useState<number | null>(null);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
 
   const [newTripModalOpen, setNewTripModalOpen] = useState(false);
+  const [showHome, setShowHome] = useState(
+    !initialUrl.tripSlug && !initialUrl.isShare,
+  );
   const [stylistOpen, setStylistOpen] = useState(false);
   const [stylistDayNumber, setStylistDayNumber] = useState<number>(2);
 
   const [mapsApiKey, setMapsApiKey] = useState<string>(
-    () => import.meta.env.VITE_GOOGLE_MAPS_API_KEY || ''
+    () => import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '',
   );
-  const [mapsConfigReady, setMapsConfigReady] = useState<boolean>(
-    () => Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY)
+  const [mapsConfigReady, setMapsConfigReady] = useState<boolean>(() =>
+    Boolean(import.meta.env.VITE_GOOGLE_MAPS_API_KEY),
   );
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
   const [mapsAuthError, setMapsAuthError] = useState(false);
@@ -117,6 +122,9 @@ export default function App() {
     const onPop = () => {
       const { tripSlug, isShare } = readUrlParams();
       if (tripSlug) setActiveTripId(tripSlug);
+      setShowHome(!tripSlug && !isShare);
+      setActiveDayNumber(null);
+      setSelectedStopId(null);
       setIsShareMode(isShare);
     };
     window.addEventListener('popstate', onPop);
@@ -133,23 +141,25 @@ export default function App() {
   }, [trips]);
 
   const activeTrip = useMemo(
-    () => trips.find((t) => t.id === activeTripId || t.slug === activeTripId) ?? trips[0],
-    [trips, activeTripId]
+    () =>
+      trips.find((t) => t.id === activeTripId || t.slug === activeTripId) ??
+      trips[0],
+    [trips, activeTripId],
   );
 
   const readiness = useMemo(
     () => calculateReadinessScore(activeTrip),
-    [activeTrip]
+    [activeTrip],
   );
 
   const budget = useMemo(
     () => calculateBudgetSummary(activeTrip),
-    [activeTrip]
+    [activeTrip],
   );
 
   const updateActiveTrip = (updater: (prev: Trip) => Trip) => {
     setTrips((prevTrips) =>
-      prevTrips.map((t) => (t.id === activeTrip.id ? updater(t) : t))
+      prevTrips.map((t) => (t.id === activeTrip.id ? updater(t) : t)),
     );
   };
 
@@ -165,12 +175,31 @@ export default function App() {
     setTrips((prev) => [forked, ...prev]);
     setActiveTripId(forked.id);
     handleExitShareMode();
+    setShowHome(false);
     setActiveSection('overview');
+  };
+
+  const handleOpenTrip = (id: string) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set('trip', id);
+    url.searchParams.delete('view');
+    url.hash = '';
+    window.history.pushState({}, '', url.toString());
+    setActiveTripId(id);
+    setActiveDayNumber(null);
+    setSelectedStopId(null);
+    setActiveSection('overview');
+    setShowHome(false);
+  };
+
+  const handleCreateTrip = (newTrip: Trip) => {
+    setTrips((prev) => [newTrip, ...prev]);
+    handleOpenTrip(newTrip.id);
   };
 
   const handleApplyOutfitPatch = (
     dayNumber: number,
-    patch: NonNullable<AIStylistSuggestion['outfitPatch']>
+    patch: NonNullable<AIStylistSuggestion['outfitPatch']>,
   ) => {
     updateActiveTrip((prev) => ({
       ...prev,
@@ -183,7 +212,7 @@ export default function App() {
                 ...patch,
               },
             }
-          : d
+          : d,
       ),
     }));
   };
@@ -240,6 +269,23 @@ export default function App() {
     );
   }
 
+  if (showHome) {
+    return (
+      <>
+        <HomePage
+          trips={trips}
+          onOpenTrip={handleOpenTrip}
+          onPlanTrip={() => setNewTripModalOpen(true)}
+        />
+        <PlanTripModal
+          isOpen={newTripModalOpen}
+          onClose={() => setNewTripModalOpen(false)}
+          onCreateTrip={handleCreateTrip}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-white text-[#222222] lg:overflow-hidden">
       {/* Demo Key Quota or Auth Banner (if triggered) */}
@@ -263,21 +309,27 @@ export default function App() {
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps failed to authorize this domain or key. Ensure your{' '}
-            <span className="font-semibold">GOOGLE_MAPS_API_KEY</span> allows this site&apos;s HTTP
-            referrer in Google Cloud Console.
+            <span className="font-semibold">GOOGLE_MAPS_API_KEY</span> allows
+            this site&apos;s HTTP referrer in Google Cloud Console.
           </span>
         </div>
       )}
 
       <TopHeader
+        onGoHome={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('trip');
+          url.searchParams.delete('view');
+          url.hash = '';
+          window.history.pushState({}, '', url.toString());
+          setNewTripModalOpen(false);
+          setStylistOpen(false);
+          setShowHome(true);
+        }}
         trips={trips}
         activeTrip={activeTrip}
         readiness={readiness}
-        onSelectTrip={(id) => {
-          setActiveTripId(id);
-          setActiveDayNumber(null);
-          setSelectedStopId(null);
-        }}
+        onSelectTrip={handleOpenTrip}
         onNavigateSection={(sec) => setActiveSection(sec)}
         onOpenNewTripModal={() => setNewTripModalOpen(true)}
       />
@@ -346,7 +398,7 @@ export default function App() {
                               { ...stopData, id: `stop-custom-${Date.now()}` },
                             ],
                           }
-                        : d
+                        : d,
                     ),
                   }))
                 }
@@ -355,8 +407,11 @@ export default function App() {
                     ...prev,
                     days: prev.days.map((d, idx) =>
                       idx === dayIdx
-                        ? { ...d, stops: d.stops.filter((s) => s.id !== stopId) }
-                        : d
+                        ? {
+                            ...d,
+                            stops: d.stops.filter((s) => s.id !== stopId),
+                          }
+                        : d,
                     ),
                   }))
                 }
@@ -374,9 +429,12 @@ export default function App() {
                       d.id === dayId
                         ? {
                             ...d,
-                            outfit: { ...d.outfit, finalized: !d.outfit.finalized },
+                            outfit: {
+                              ...d.outfit,
+                              finalized: !d.outfit.finalized,
+                            },
                           }
-                        : d
+                        : d,
                     ),
                   }))
                 }
@@ -384,7 +442,7 @@ export default function App() {
                   updateActiveTrip((prev) => ({
                     ...prev,
                     packingItems: prev.packingItems.map((p) =>
-                      p.id === itemId ? { ...p, packed: !p.packed } : p
+                      p.id === itemId ? { ...p, packed: !p.packed } : p,
                     ),
                   }))
                 }
@@ -394,7 +452,7 @@ export default function App() {
                     packingItems: prev.packingItems.map((p) =>
                       p.id === itemId
                         ? { ...p, quantity: Math.max(1, p.quantity + delta) }
-                        : p
+                        : p,
                     ),
                   }))
                 }
@@ -409,7 +467,7 @@ export default function App() {
                 }
                 onToggleShoppingPurchased={(shoppingId) =>
                   updateActiveTrip((prev) =>
-                    toggleShoppingItemPurchased(prev, shoppingId)
+                    toggleShoppingItemPurchased(prev, shoppingId),
                   )
                 }
                 onOpenStylistForDay={(dayNum) => {
@@ -427,7 +485,7 @@ export default function App() {
                   updateActiveTrip((prev) => ({
                     ...prev,
                     bookings: prev.bookings.map((b) =>
-                      b.id === bookingId ? { ...b, status } : b
+                      b.id === bookingId ? { ...b, status } : b,
                     ),
                   }))
                 }
@@ -444,7 +502,7 @@ export default function App() {
                   updateActiveTrip((prev) => ({
                     ...prev,
                     documents: prev.documents.map((d) =>
-                      d.id === docId ? { ...d, completed: !d.completed } : d
+                      d.id === docId ? { ...d, completed: !d.completed } : d,
                     ),
                   }))
                 }
@@ -514,13 +572,7 @@ export default function App() {
       <PlanTripModal
         isOpen={newTripModalOpen}
         onClose={() => setNewTripModalOpen(false)}
-        onCreateTrip={(newTrip) => {
-          setTrips((prev) => [newTrip, ...prev]);
-          setActiveTripId(newTrip.id);
-          setActiveDayNumber(null);
-          setSelectedStopId(null);
-          setActiveSection('overview');
-        }}
+        onCreateTrip={handleCreateTrip}
       />
 
       <AIStylistDrawer
