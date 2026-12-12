@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Compass, Plus, ChevronDown, Check, Sparkles } from 'lucide-react';
+import { Plus, ChevronDown, Check, Sparkles } from 'lucide-react';
 import type { Trip, ReadinessBreakdown, WorkspaceSection } from '../types/trip';
 import { formatDateRange } from '../utils/tripLogic';
 
@@ -41,8 +41,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
         onClick={() => onNavigateSection('overview')}
         className="flex items-center gap-2.5 text-left shrink-0 whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#222222] rounded-lg"
       >
-        <span className="w-8 h-8 rounded-xl bg-[#FF385C] text-white flex items-center justify-center">
-          <Compass className="w-4 h-4 stroke-[2.25]" />
+        <span className="w-9 h-9 rounded-xl bg-[#FF385C] text-white flex items-center justify-center" aria-hidden="true">
+          <svg viewBox="0 0 36 36" className="w-7 h-7" fill="none">
+            <path d="M8 23.5c3.5-5.5 6.3-8.2 10-8.2s6.5 2.7 10 8.2" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" />
+            <path d="M13 23.5l5-8.2 5 8.2" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx="18" cy="10.5" r="2.2" fill="currentColor" />
+            <path d="M10.5 27h15" stroke="currentColor" strokeWidth="2.8" strokeLinecap="round" />
+          </svg>
         </span>
         <span className="font-display text-[19px] font-bold tracking-tight text-[#222222]">
           TripReady
