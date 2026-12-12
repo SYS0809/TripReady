@@ -12,15 +12,24 @@ import {
   CloudRain,
   Wind,
 } from 'lucide-react';
-import type {
-  PackingCategory,
-  PackingItem,
-  Trip,
-} from '../types/trip';
+import type { PackingCategory, PackingItem, Trip } from '../types/trip';
 import { formatMoney } from '../utils/tripLogic';
+import {
+  outfitPieces,
+  retailerSearchUrls,
+  type OutfitPiece,
+  type WardrobeStatus,
+} from '../utils/wardrobe';
+import { WardrobePieces } from './WardrobePieces';
 
 interface OutfitsPackingViewProps {
   trip: Trip;
+  onSetWardrobeChoice: (
+    travelerId: string,
+    piece: OutfitPiece,
+    status: WardrobeStatus | null,
+  ) => void;
+  onToggleWardrobePacked: (travelerId: string, key: string) => void;
   onToggleOutfitFinalized: (dayId: string) => void;
   onTogglePackingItem: (itemId: string) => void;
   onUpdatePackingQty: (itemId: string, delta: number) => void;
@@ -29,10 +38,12 @@ interface OutfitsPackingViewProps {
   onOpenStylistForDay: (dayNumber: number) => void;
 }
 
-type SubTab = 'outfits' | 'packing' | 'shopping';
+type SubTab = 'outfits' | 'capsule' | 'packing' | 'shopping';
 
 export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   trip,
+  onSetWardrobeChoice,
+  onToggleWardrobePacked,
   onToggleOutfitFinalized,
   onTogglePackingItem,
   onUpdatePackingQty,
@@ -41,21 +52,37 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   onOpenStylistForDay,
 }) => {
   const [subTab, setSubTab] = useState<SubTab>('outfits');
+  const [selectedDay, setSelectedDay] = useState<number | 'all'>('all');
+  const [selectedTraveler, setSelectedTraveler] = useState<string>(
+    trip.companions[0]?.id ?? '',
+  );
+  const travelerId = trip.companions.some(
+    (person) => person.id === selectedTraveler,
+  )
+    ? selectedTraveler
+    : (trip.companions[0]?.id ?? '');
+  const choices = trip.wardrobeChoices ?? [];
+  const allPieces = useMemo(() => outfitPieces(trip.days), [trip.days]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAssignee, setSelectedAssignee] = useState<string>('All');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
 
   const [newItemName, setNewItemName] = useState('');
-  const [newItemCategory, setNewItemCategory] = useState<PackingCategory>('Clothing');
+  const [newItemCategory, setNewItemCategory] =
+    useState<PackingCategory>('Clothing');
   const [newItemAssignee, setNewItemAssignee] = useState<string>(
-    trip.companions[0]?.name ?? 'Shared'
+    trip.companions[0]?.name ?? 'Shared',
   );
 
-  const packingDoneCount = trip.packingItems.filter((p) => p.packed).length;
+  const packingDoneCount =
+    trip.packingItems.filter((p) => p.packed).length +
+    choices.filter((choice) => choice.status === 'closet' && choice.packed)
+      .length;
+  const packingTotal = trip.packingItems.length + choices.length;
   const packingProgressPct =
-    trip.packingItems.length === 0
+    packingTotal === 0
       ? 0
-      : Math.round((packingDoneCount / trip.packingItems.length) * 100);
+      : Math.round((packingDoneCount / packingTotal) * 100);
 
   const filteredPacking = useMemo(() => {
     return trip.packingItems.filter((item) => {
@@ -83,7 +110,11 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
     setNewItemName('');
   };
 
-  const unpurchasedCount = trip.shoppingItems.filter((s) => !s.purchased).length;
+  const unpurchasedCount =
+    trip.shoppingItems.filter((s) => !s.purchased).length +
+    choices.filter((choice) => choice.status === 'need').length;
+  const travelerName = (id: string) =>
+    trip.companions.find((person) => person.id === id)?.name ?? 'Traveler';
 
   return (
     <div className="space-y-6 pb-14">
@@ -93,7 +124,8 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
             Wardrobe, Packing &amp; Gear
           </h1>
           <p className="text-sm text-[#717171] mt-1">
-            Weather-paired looks with cultural dress-code notes and shoppable packing lists.
+            Weather-paired looks with cultural dress-code notes and shoppable
+            packing lists.
           </p>
         </div>
 
@@ -101,7 +133,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
         <div
           role="tablist"
           aria-label="Outfits and packing tabs"
-          className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F7F7F7] border border-[#EBEBEB]"
+          className="flex flex-wrap items-center gap-1 p-1 rounded-xl bg-[#F7F7F7] border border-[#EBEBEB]"
         >
           <button
             type="button"
@@ -114,7 +146,17 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                 : 'text-[#717171] hover:text-[#222222]'
             }`}
           >
-            Day Outfits ({trip.days.filter((d) => d.outfit.finalized).length}/{trip.days.length})
+            Day Outfits ({trip.days.filter((d) => d.outfit.finalized).length}/
+            {trip.days.length})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'capsule'}
+            onClick={() => setSubTab('capsule')}
+            className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap ${subTab === 'capsule' ? 'bg-white text-[#222] shadow-sm' : 'text-[#717171]'}`}
+          >
+            Capsule
           </button>
           <button
             type="button"
@@ -127,7 +169,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                 : 'text-[#717171] hover:text-[#222222]'
             }`}
           >
-            Packing ({packingDoneCount}/{trip.packingItems.length})
+            Packing ({packingDoneCount}/{packingTotal})
           </button>
           <button
             type="button"
@@ -145,119 +187,220 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
         </div>
       </div>
 
+      {(subTab === 'outfits' || subTab === 'capsule') && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#EBEBEB] bg-[#faf9f7] p-4">
+          <div>
+            <label
+              htmlFor="wardrobe-traveler"
+              className="text-sm font-semibold text-[#222]"
+            >
+              Plan wardrobe for
+            </label>
+            <p className="text-xs text-[#717171] mt-1">
+              Outfit suggestions are shared; track each traveler’s choices
+              separately.
+            </p>
+          </div>
+          <select
+            id="wardrobe-traveler"
+            value={travelerId}
+            onChange={(event) => setSelectedTraveler(event.target.value)}
+            className="rounded-xl border border-[#ddd] bg-white px-3 py-2 text-sm"
+          >
+            {trip.companions.map((person) => (
+              <option key={person.id} value={person.id}>
+                {person.name}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+      {subTab === 'capsule' && (
+        <section className="space-y-4">
+          <div className="rounded-2xl bg-[#fff5f6] p-5">
+            <h2 className="font-display text-xl font-bold">
+              Your trip capsule
+            </h2>
+            <p className="mt-2 text-sm text-[#717171]">
+              Pieces repeated with the same description are grouped across days.
+              Adjust your choices as you plan your bag.
+            </p>
+            <p className="mt-2 text-xs text-[#717171]">
+              For a light-packing starting point, consider the 5-4-3-2-1 guide:
+              five tops, four bottoms, three pairs of shoes, two layers and one
+              bag. Adapt it to your trip.
+            </p>
+            <p className="mt-2 text-xs font-semibold text-[#c62647]">
+              {allPieces.length} distinct suggestions ·{' '}
+              {
+                choices.filter(
+                  (item) =>
+                    item.travelerId === travelerId && item.status === 'closet',
+                ).length
+              }{' '}
+              in closet ·{' '}
+              {
+                choices.filter(
+                  (item) =>
+                    item.travelerId === travelerId && item.status === 'need',
+                ).length
+              }{' '}
+              to buy
+            </p>
+          </div>
+          {['Top', 'Bottom', 'Footwear', 'Layer', 'Accessories'].map(
+            (label) => {
+              const pieces = allPieces.filter((piece) => piece.label === label);
+              return pieces.length > 0 ? (
+                <div key={label} className="space-y-3">
+                  <h3 className="font-display font-bold">
+                    {label}{' '}
+                    <span className="text-sm text-[#888]">
+                      ({pieces.length})
+                    </span>
+                  </h3>
+                  <WardrobePieces
+                    trip={trip}
+                    travelerId={travelerId}
+                    pieces={pieces}
+                    onChange={onSetWardrobeChoice}
+                  />
+                </div>
+              ) : null;
+            },
+          )}
+        </section>
+      )}
+
       {/* TAB 1: Weather-Aware Day Outfits */}
       {subTab === 'outfits' && (
         <div className="space-y-6">
-          {trip.days.map((day) => {
-            const WeatherIcon =
-              day.weather.condition === 'Tropical Showers'
-                ? CloudRain
-                : day.weather.condition === 'Breezy'
-                  ? Wind
-                  : Sun;
-            return (
-              <article
+          <div
+            className="flex flex-wrap gap-2"
+            aria-label="Filter outfits by day"
+          >
+            <button
+              type="button"
+              aria-pressed={selectedDay === 'all'}
+              onClick={() => setSelectedDay('all')}
+              className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === 'all' ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
+            >
+              All days
+            </button>
+            {trip.days.map((day) => (
+              <button
                 key={day.id}
-                className="rounded-2xl border border-[#EBEBEB] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
+                type="button"
+                aria-pressed={selectedDay === day.dayNumber}
+                onClick={() => setSelectedDay(day.dayNumber)}
+                className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === day.dayNumber ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
               >
-                {/* Editorial 4:3 Flat-Lay Visual Preview */}
-                <div className="lg:col-span-5 relative bg-[#F7F7F7] min-h-[220px]">
-                  <img
-                    src={day.outfit.imageUrl}
-                    alt={`${day.outfit.title} flat-lay preview`}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover aspect-[4/3] lg:aspect-auto"
-                  />
-                  <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-[#222222] text-xs font-semibold shadow-sm flex items-center gap-1.5">
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{ backgroundColor: day.color }}
+                Day {day.dayNumber}
+              </button>
+            ))}
+          </div>
+          {trip.days
+            .filter(
+              (day) => selectedDay === 'all' || day.dayNumber === selectedDay,
+            )
+            .map((day) => {
+              const WeatherIcon =
+                day.weather.condition === 'Tropical Showers'
+                  ? CloudRain
+                  : day.weather.condition === 'Breezy'
+                    ? Wind
+                    : Sun;
+              return (
+                <article
+                  key={day.id}
+                  className="rounded-2xl border border-[#EBEBEB] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
+                >
+                  {/* Editorial 4:3 Flat-Lay Visual Preview */}
+                  <div className="lg:col-span-5 relative bg-[#F7F7F7] min-h-[220px]">
+                    <img
+                      src={day.outfit.imageUrl}
+                      alt={`${day.outfit.title} flat-lay preview`}
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover aspect-[4/3] lg:aspect-auto"
                     />
-                    Day {day.dayNumber} · {day.city}
+                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-[#222222] text-xs font-semibold shadow-sm flex items-center gap-1.5">
+                      <span
+                        className="w-2 h-2 rounded-full"
+                        style={{ backgroundColor: day.color }}
+                      />
+                      Day {day.dayNumber} · {day.city}
+                    </div>
                   </div>
-                </div>
 
-                {/* Outfit Breakdown & Dress Code */}
-                <div className="lg:col-span-7 p-5 flex flex-col justify-between gap-4">
-                  <div>
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div>
-                        <p className="text-xs text-[#717171] inline-flex items-center gap-1.5">
-                          <WeatherIcon className="w-3.5 h-3.5" />
-                          {day.weather.condition} · {day.weather.highC}°C ·{' '}
-                          {day.weather.rainChancePct}% rain
+                  {/* Outfit Breakdown & Dress Code */}
+                  <div className="lg:col-span-7 p-5 flex flex-col justify-between gap-4">
+                    <div>
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <p className="text-xs text-[#717171] inline-flex items-center gap-1.5">
+                            <WeatherIcon className="w-3.5 h-3.5" />
+                            {day.weather.condition} · {day.weather.highC}°C ·{' '}
+                            {day.weather.rainChancePct}% rain
+                          </p>
+                          <h2 className="font-display text-lg font-bold text-[#222222] mt-0.5">
+                            {day.outfit.title}
+                          </h2>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onToggleOutfitFinalized(day.id)}
+                          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            day.outfit.finalized
+                              ? 'bg-[#008A05]/10 text-[#008A05] border border-[#008A05]/25'
+                              : 'bg-[#F7F7F7] text-[#222222] border border-[#EBEBEB] hover:bg-[#EBEBEB]'
+                          }`}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {day.outfit.finalized
+                            ? 'Look Finalized'
+                            : 'Finalize Look'}
+                        </button>
+                      </div>
+
+                      <div className="mt-4">
+                        <WardrobePieces
+                          trip={trip}
+                          travelerId={travelerId}
+                          pieces={outfitPieces([day])}
+                          onChange={onSetWardrobeChoice}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-3">
+                      <div className="rounded-xl bg-[#F7F7F7] border border-[#EBEBEB] px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
+                        <ShieldAlert className="w-4 h-4 text-[#FF385C] shrink-0 mt-0.5" />
+                        <p className="text-[#222222] leading-relaxed">
+                          <span className="font-semibold">Dress code: </span>
+                          {day.outfit.dressCodeRule}
                         </p>
-                        <h2 className="font-display text-lg font-bold text-[#222222] mt-0.5">
-                          {day.outfit.title}
-                        </h2>
                       </div>
 
-                      <button
-                        type="button"
-                        onClick={() => onToggleOutfitFinalized(day.id)}
-                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          day.outfit.finalized
-                            ? 'bg-[#008A05]/10 text-[#008A05] border border-[#008A05]/25'
-                            : 'bg-[#F7F7F7] text-[#222222] border border-[#EBEBEB] hover:bg-[#EBEBEB]'
-                        }`}
-                      >
-                        <Check className="w-3.5 h-3.5" />
-                        {day.outfit.finalized ? 'Look Finalized' : 'Finalize Look'}
-                      </button>
-                    </div>
-
-                    <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2 mt-4 text-xs">
-                      <div>
-                        <dt className="text-[#717171]">Top</dt>
-                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.top}</dd>
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-xs text-[#717171] inline-flex items-center gap-1">
+                          <Shirt className="w-3.5 h-3.5" />
+                          {day.outfit.vibe}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onOpenStylistForDay(day.dayNumber)}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Ask AI Stylist for swap
+                        </button>
                       </div>
-                      <div>
-                        <dt className="text-[#717171]">Bottom</dt>
-                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.bottom}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[#717171]">Footwear</dt>
-                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.footwear}</dd>
-                      </div>
-                      <div>
-                        <dt className="text-[#717171]">Outerwear</dt>
-                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.outerwear}</dd>
-                      </div>
-                      <div className="sm:col-span-2">
-                        <dt className="text-[#717171]">Accessories</dt>
-                        <dd className="font-medium text-[#222222] mt-0.5">{day.outfit.accessory}</dd>
-                      </div>
-                    </dl>
-                  </div>
-
-                  <div className="space-y-3">
-                    <div className="rounded-xl bg-[#F7F7F7] border border-[#EBEBEB] px-3.5 py-2.5 flex items-start gap-2.5 text-xs">
-                      <ShieldAlert className="w-4 h-4 text-[#FF385C] shrink-0 mt-0.5" />
-                      <p className="text-[#222222] leading-relaxed">
-                        <span className="font-semibold">Dress code: </span>
-                        {day.outfit.dressCodeRule}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between pt-1">
-                      <span className="text-xs text-[#717171] inline-flex items-center gap-1">
-                        <Shirt className="w-3.5 h-3.5" />
-                        {day.outfit.vibe}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onOpenStylistForDay(day.dayNumber)}
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
-                      >
-                        <Sparkles className="w-3.5 h-3.5" />
-                        Ask AI Stylist for swap
-                      </button>
                     </div>
                   </div>
-                </div>
-              </article>
-            );
-          })}
+                </article>
+              );
+            })}
         </div>
       )}
 
@@ -270,7 +413,8 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               <div>
                 <p className="text-xs text-[#717171]">Packing Progress</p>
                 <p className="font-display text-xl font-bold text-[#222222] tabular-nums mt-0.5">
-                  {packingDoneCount} of {trip.packingItems.length} items packed ({packingProgressPct}%)
+                  {packingDoneCount} of {packingTotal} items packed (
+                  {packingProgressPct}%)
                 </p>
               </div>
               <span className="font-mono-tabular text-sm font-bold text-[#FF385C]">
@@ -344,7 +488,9 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
             <select
               aria-label="New packing item category"
               value={newItemCategory}
-              onChange={(e) => setNewItemCategory(e.target.value as PackingCategory)}
+              onChange={(e) =>
+                setNewItemCategory(e.target.value as PackingCategory)
+              }
               className="px-3 py-2 rounded-xl border border-[#EBEBEB] bg-white text-sm text-[#222222]"
             >
               <option value="Clothing">Clothing</option>
@@ -376,6 +522,82 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
           </form>
 
           {/* Checklist Rows */}
+          {choices.filter(
+            (choice) =>
+              (selectedAssignee === 'All' ||
+                travelerName(choice.travelerId) === selectedAssignee) &&
+              (selectedCategory === 'All' ||
+                (choice.slot === 'footwear' ? 'Footwear' : 'Clothing') ===
+                  selectedCategory) &&
+              choice.name
+                .toLowerCase()
+                .includes(searchQuery.trim().toLowerCase()),
+          ).length > 0 && (
+            <section className="rounded-2xl border border-[#EBEBEB] bg-white p-4">
+              <h2 className="font-display font-bold mb-2">
+                From your wardrobe
+              </h2>
+              {choices
+                .filter(
+                  (choice) =>
+                    (selectedAssignee === 'All' ||
+                      travelerName(choice.travelerId) === selectedAssignee) &&
+                    (selectedCategory === 'All' ||
+                      (choice.slot === 'footwear' ? 'Footwear' : 'Clothing') ===
+                        selectedCategory) &&
+                    choice.name
+                      .toLowerCase()
+                      .includes(searchQuery.trim().toLowerCase()),
+                )
+                .map((choice) => (
+                  <div
+                    key={choice.travelerId + choice.key}
+                    className="flex items-center gap-3 border-t border-[#f0eeee] py-3 text-sm"
+                  >
+                    <label className="flex flex-1 items-center gap-3">
+                      <input
+                        type="checkbox"
+                        checked={choice.packed}
+                        disabled={choice.status === 'need'}
+                        onChange={() =>
+                          onToggleWardrobePacked(choice.travelerId, choice.key)
+                        }
+                        className="accent-[#FF385C]"
+                      />
+                      <span>
+                        <span className={choice.packed ? 'line-through' : ''}>
+                          {choice.name}
+                        </span>
+                        <span className="block text-xs text-[#717171]">
+                          {travelerName(choice.travelerId)}
+                          {choice.status === 'need' ? ' · Need to buy' : ''}
+                        </span>
+                      </span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onSetWardrobeChoice(
+                          choice.travelerId,
+                          {
+                            key: choice.key,
+                            name: choice.name,
+                            slot: choice.slot,
+                            label: '',
+                            days: [],
+                          },
+                          null,
+                        )
+                      }
+                      aria-label={`Remove ${choice.name} from ${travelerName(choice.travelerId)}'s wardrobe`}
+                      className="text-xs font-semibold text-[#717171] hover:text-[#c62647]"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+            </section>
+          )}
           {filteredPacking.length === 0 ? (
             <div className="rounded-2xl border border-[#EBEBEB] p-8 text-center">
               <p className="text-sm font-semibold text-[#222222]">
@@ -410,14 +632,18 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                     <div className="min-w-0">
                       <p
                         className={`text-sm font-medium truncate ${
-                          item.packed ? 'line-through text-[#717171]' : 'text-[#222222]'
+                          item.packed
+                            ? 'line-through text-[#717171]'
+                            : 'text-[#222222]'
                         }`}
                       >
                         {item.name}
                       </p>
                       <p className="text-xs text-[#717171]">
                         {item.category} · {item.assignee}
-                        {item.linkedDayNumber ? ` · Day ${item.linkedDayNumber}` : ''}
+                        {item.linkedDayNumber
+                          ? ` · Day ${item.linkedDayNumber}`
+                          : ''}
                       </p>
                     </div>
                   </label>
@@ -459,7 +685,8 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                 Missing Gear Linked to Your Itinerary
               </p>
               <p className="text-xs text-[#717171]">
-                Clicking &ldquo;Mark Purchased&rdquo; automatically logs the item as an Actual expense in Budget.
+                Existing gear purchases are logged in Budget. Wardrobe search
+                items have no fixed price.
               </p>
             </div>
             <button
@@ -472,6 +699,85 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
             </button>
           </div>
 
+          {choices.some((choice) => choice.status === 'need') && (
+            <section className="space-y-3">
+              <h2 className="font-display text-lg font-bold">
+                Wardrobe pieces to buy
+              </h2>
+              {choices
+                .filter((choice) => choice.status === 'need')
+                .map((choice) => (
+                  <div
+                    key={choice.travelerId + choice.key}
+                    className="rounded-2xl border border-[#EBEBEB] bg-white p-4"
+                  >
+                    <p className="text-xs text-[#717171]">
+                      For {travelerName(choice.travelerId)} · Price varies by
+                      retailer
+                    </p>
+                    <h3 className="font-display font-bold mt-1">
+                      {choice.name}
+                    </h3>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {retailerSearchUrls(choice.name).map((store) => (
+                        <a
+                          key={store.name}
+                          href={store.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="rounded-lg border border-[#ddd] px-3 py-2 text-xs font-semibold hover:border-[#ff385c]"
+                        >
+                          Search {store.name} ↗
+                        </a>
+                      ))}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSetWardrobeChoice(
+                            choice.travelerId,
+                            {
+                              key: choice.key,
+                              name: choice.name,
+                              slot: choice.slot,
+                              label: '',
+                              days: [],
+                            },
+                            'closet',
+                          )
+                        }
+                        className="rounded-lg bg-[#fff0f2] px-3 py-2 text-xs font-semibold text-[#c62647]"
+                      >
+                        I have this now
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onSetWardrobeChoice(
+                            choice.travelerId,
+                            {
+                              key: choice.key,
+                              name: choice.name,
+                              slot: choice.slot,
+                              label: '',
+                              days: [],
+                            },
+                            null,
+                          )
+                        }
+                        aria-label={`Remove ${choice.name} from ${travelerName(choice.travelerId)}'s wardrobe`}
+                        className="rounded-lg border border-[#ddd] px-3 py-2 text-xs font-semibold"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              <p className="text-xs text-[#717171]">
+                Retailer links are searches. Purchases and prices are not
+                tracked automatically.
+              </p>
+            </section>
+          )}
           <div className="grid grid-cols-1 gap-3">
             {trip.shoppingItems.map((item) => (
               <div
@@ -484,7 +790,9 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               >
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#717171]">
-                    <span className="font-semibold text-[#222222]">{item.retailer}</span>
+                    <span className="font-semibold text-[#222222]">
+                      {item.retailer}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>Day {item.linkedDayNumber}</span>
                     <span aria-hidden="true">·</span>
@@ -492,7 +800,9 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                   </div>
                   <h3
                     className={`font-display text-base font-bold ${
-                      item.purchased ? 'line-through text-[#717171]' : 'text-[#222222]'
+                      item.purchased
+                        ? 'line-through text-[#717171]'
+                        : 'text-[#222222]'
                     }`}
                   >
                     {item.name}

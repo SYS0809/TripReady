@@ -56,8 +56,10 @@ export function calculateReadinessScore(trip: Trip): ReadinessBreakdown {
   const bookingsPct =
     bookingsTotal === 0 ? 100 : Math.round((bookingsDone / bookingsTotal) * 100);
 
-  const packingTotal = trip.packingItems.length;
-  const packingDone = trip.packingItems.filter((p) => p.packed).length;
+  const wardrobeChoices = trip.wardrobeChoices ?? [];
+  const packingTotal = trip.packingItems.length + wardrobeChoices.length;
+  const packingDone = trip.packingItems.filter((p) => p.packed).length +
+    wardrobeChoices.filter((choice) => choice.status === 'closet' && choice.packed).length;
   const packingPct =
     packingTotal === 0 ? 100 : Math.round((packingDone / packingTotal) * 100);
 
