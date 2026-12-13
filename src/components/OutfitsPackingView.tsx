@@ -21,7 +21,7 @@ import {
   type WardrobeStatus,
 } from '../utils/wardrobe';
 import { WardrobePieces } from './WardrobePieces';
-import { outfitForProfile, type OutfitProfile, type OutfitStyle } from '../utils/outfitProfiles';
+import { resolveTravelerOutfit, type OutfitProfile, type OutfitStyle } from '../utils/outfitProfiles';
 import { OutfitImageGenerator } from './OutfitImageGenerator';
 
 interface OutfitsPackingViewProps {
@@ -73,7 +73,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   const profile = trip.outfitProfiles?.[travelerId] ?? 'men';
   const outfitStyle = trip.outfitStyles?.[travelerId] ?? 'casual';
   const displayDays = useMemo(
-    () => trip.days.map((day) => ({ ...day, outfit: { ...outfitForProfile(day, profile, trip, outfitStyle), ...trip.sharedOutfitOverrides?.[day.id], ...trip.outfitOverrides?.[travelerId]?.[day.id] } })),
+    () => trip.days.map((day) => ({ ...day, outfit: resolveTravelerOutfit(trip, day, travelerId) })),
     [trip.days, trip.destination, trip.styleVibe, trip.sharedOutfitOverrides, trip.outfitOverrides, travelerId, profile, outfitStyle],
   );
   const allPieces = useMemo(() => outfitPieces(displayDays), [displayDays]);

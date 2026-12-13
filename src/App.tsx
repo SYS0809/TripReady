@@ -32,6 +32,7 @@ import { PlanTripModal } from './components/PlanTripModal';
 import { AIStylistDrawer } from './components/AIStylistDrawer';
 import { HomePage } from './components/HomePage';
 import { setWardrobeChoice, toggleWardrobePacked } from './utils/wardrobe';
+import { resolveTravelerOutfit } from './utils/outfitProfiles';
 
 const STORAGE_KEY = 'tripready_trips_v1';
 
@@ -618,7 +619,7 @@ export default function App() {
 
       <AIStylistDrawer
         isOpen={stylistOpen}
-        trip={activeTrip}
+        trip={stylistTravelerId ? { ...activeTrip, days: activeTrip.days.map((day) => ({ ...day, outfit: resolveTravelerOutfit(activeTrip, day, stylistTravelerId) })) } : activeTrip}
         selectedDayNumber={stylistDayNumber}
         onSelectDayNumber={setStylistDayNumber}
         onClose={() => setStylistOpen(false)}

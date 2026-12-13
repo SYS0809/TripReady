@@ -3,6 +3,16 @@ import type { DayOutfit, Trip, TripDay } from '../types/trip';
 export type OutfitProfile = 'men' | 'women';
 export type OutfitStyle = 'classic' | 'casual' | 'modest';
 
+export function resolveTravelerOutfit(trip: Trip, day: TripDay, travelerId: string): DayOutfit {
+  const profile = trip.outfitProfiles?.[travelerId] ?? 'men';
+  const style = trip.outfitStyles?.[travelerId] ?? 'casual';
+  return {
+    ...outfitForProfile(day, profile, trip, style),
+    ...trip.sharedOutfitOverrides?.[day.id],
+    ...trip.outfitOverrides?.[travelerId]?.[day.id],
+  };
+}
+
 type Look = { title: string; top: string; bottom: string; footwear: string; accessory: string };
 
 const looks: Record<OutfitProfile, Record<'water' | 'active' | 'formal' | 'city', Look[]>> = {
