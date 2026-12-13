@@ -425,6 +425,17 @@ export default function App() {
             {activeSection === 'outfits' && (
               <OutfitsPackingView
                 trip={activeTrip}
+                onSetOutfitProfile={(travelerId, profile) =>
+                  updateActiveTrip((prev) => ({
+                    ...prev,
+                    outfitProfiles: profile
+                      ? { ...prev.outfitProfiles, [travelerId]: profile }
+                      : Object.fromEntries(Object.entries(prev.outfitProfiles ?? {}).filter(([id]) => id !== travelerId)),
+                  }))
+                }
+                onSetOutfitStyle={(travelerId, style) =>
+                  updateActiveTrip((prev) => ({ ...prev, outfitStyles: { ...prev.outfitStyles, [travelerId]: style } }))
+                }
                 onSetWardrobeChoice={(travelerId, piece, status) =>
                   updateActiveTrip((prev) => setWardrobeChoice(prev, travelerId, piece, status))
                 }

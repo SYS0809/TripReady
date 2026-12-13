@@ -151,6 +151,8 @@ export interface BudgetExpense {
 }
 
 export interface Trip {
+  outfitProfiles?: Record<string, 'men' | 'women'>;
+  outfitStyles?: Record<string, 'classic' | 'casual' | 'modest'>;
   id: string;
   slug: string;
   title: string;

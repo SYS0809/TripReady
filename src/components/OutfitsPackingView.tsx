@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Search,
@@ -21,9 +21,13 @@ import {
   type WardrobeStatus,
 } from '../utils/wardrobe';
 import { WardrobePieces } from './WardrobePieces';
+import { outfitForProfile, type OutfitProfile, type OutfitStyle } from '../utils/outfitProfiles';
+import { OutfitImageGenerator } from './OutfitImageGenerator';
 
 interface OutfitsPackingViewProps {
   trip: Trip;
+  onSetOutfitProfile: (travelerId: string, profile: OutfitProfile | null) => void;
+  onSetOutfitStyle: (travelerId: string, style: OutfitStyle) => void;
   onSetWardrobeChoice: (
     travelerId: string,
     piece: OutfitPiece,
@@ -42,6 +46,8 @@ type SubTab = 'outfits' | 'capsule' | 'packing' | 'shopping';
 
 export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   trip,
+  onSetOutfitProfile,
+  onSetOutfitStyle,
   onSetWardrobeChoice,
   onToggleWardrobePacked,
   onToggleOutfitFinalized,
@@ -53,6 +59,8 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
 }) => {
   const [subTab, setSubTab] = useState<SubTab>('outfits');
   const [selectedDay, setSelectedDay] = useState<number | 'all'>('all');
+  const [visibleDay, setVisibleDay] = useState<number | null>(null);
+  const dayNavigationRef = useRef<HTMLDivElement>(null);
   const [selectedTraveler, setSelectedTraveler] = useState<string>(
     trip.companions[0]?.id ?? '',
   );
@@ -62,7 +70,42 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
     ? selectedTraveler
     : (trip.companions[0]?.id ?? '');
   const choices = trip.wardrobeChoices ?? [];
-  const allPieces = useMemo(() => outfitPieces(trip.days), [trip.days]);
+  const profile = trip.outfitProfiles?.[travelerId] ?? 'men';
+  const outfitStyle = trip.outfitStyles?.[travelerId] ?? 'casual';
+  const displayDays = useMemo(
+    () => trip.days.map((day) => ({ ...day, outfit: outfitForProfile(day, profile, trip, outfitStyle) })),
+    [trip.days, trip.destination, trip.styleVibe, profile, outfitStyle],
+  );
+  const allPieces = useMemo(() => outfitPieces(displayDays), [displayDays]);
+
+  useEffect(() => {
+    if (subTab !== 'outfits' || selectedDay !== 'all') return;
+    const navigation = dayNavigationRef.current;
+    if (!navigation) return;
+    const scrollRoot = navigation.closest('.workspace-scroll');
+    const updateVisibleDay = () => {
+      const scrollPosition = scrollRoot && scrollRoot.scrollHeight > scrollRoot.clientHeight + 1
+        ? scrollRoot.scrollTop
+        : window.scrollY;
+      if (scrollPosition <= 0) {
+        setVisibleDay(null);
+        return;
+      }
+      const threshold = Math.max(navigation.getBoundingClientRect().bottom + 16, window.innerHeight / 2);
+      const cards = Array.from(navigation.parentElement?.querySelectorAll<HTMLElement>('[data-outfit-day]') ?? []);
+      const current = cards.reduce<HTMLElement | null>((result, card) =>
+        card.getBoundingClientRect().top <= threshold ? card : result, null);
+      const firstVisible = cards.find((card) => card.getBoundingClientRect().top < window.innerHeight);
+      setVisibleDay(current || firstVisible ? Number((current ?? firstVisible)!.dataset.outfitDay) : null);
+    };
+    scrollRoot?.addEventListener('scroll', updateVisibleDay, { passive: true });
+    window.addEventListener('scroll', updateVisibleDay, { passive: true });
+    setVisibleDay(null);
+    return () => {
+      scrollRoot?.removeEventListener('scroll', updateVisibleDay);
+      window.removeEventListener('scroll', updateVisibleDay);
+    };
+  }, [subTab, selectedDay, trip.id, trip.days.length]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedAssignee, setSelectedAssignee] = useState<string>('All');
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -197,8 +240,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               Plan wardrobe for
             </label>
             <p className="text-xs text-[#717171] mt-1">
-              Outfit suggestions are shared; track each traveler’s choices
-              separately.
+              Select a traveler and clothing style to see their outfit suggestions.
             </p>
           </div>
           <select
@@ -213,6 +255,38 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               </option>
             ))}
           </select>
+          {travelerId && (
+            <fieldset className="flex items-center gap-3">
+              <legend className="text-xs font-semibold text-[#555]">Clothing style</legend>
+              {(['men', 'women'] as const).map((option) => (
+                <label key={option} className="flex items-center gap-1.5 text-sm capitalize">
+                  <input
+                    type="radio"
+                    name="outfit-profile"
+                    value={option}
+                    checked={profile === option}
+                    onChange={() => onSetOutfitProfile(travelerId, option)}
+                    className="accent-[#FF385C]"
+                  />
+                  {option}
+                </label>
+              ))}
+            </fieldset>
+          )}
+          {travelerId && (
+            <fieldset className="w-full">
+              <legend className="text-xs font-semibold text-[#555]">Outfit style</legend>
+              <div className="mt-2 flex flex-wrap gap-2">
+                {(['classic', 'casual', 'modest'] as const).map((option) => (
+                  <button key={option} type="button" aria-pressed={outfitStyle === option} onClick={() => onSetOutfitStyle(travelerId, option)} className={`rounded-full border px-4 py-2 text-xs font-semibold capitalize ${outfitStyle === option ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd] bg-white text-[#555]'}`}>
+                    {option}
+                  </button>
+                ))}
+              </div>
+              {outfitStyle === 'modest' && <p className="mt-2 text-xs text-[#717171]">Loose, opaque pieces with covered shoulders, arms and legs.</p>}
+            </fieldset>
+          )}
+          <p className="w-full text-xs text-[#717171]">Looks vary with your destination, style, activities and forecast. Color palettes are curated inspiration.</p>
         </div>
       )}
       {subTab === 'capsule' && (
@@ -276,14 +350,15 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
       {subTab === 'outfits' && (
         <div className="space-y-6">
           <div
-            className="flex flex-wrap gap-2"
+            ref={dayNavigationRef}
+            className="sticky top-16 lg:-top-6 z-20 flex flex-wrap gap-2 rounded-xl border border-[#EBEBEB] bg-white p-2 shadow-sm"
             aria-label="Filter outfits by day"
           >
             <button
               type="button"
               aria-pressed={selectedDay === 'all'}
               onClick={() => setSelectedDay('all')}
-              className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === 'all' ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
+              className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === 'all' && visibleDay === null ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
             >
               All days
             </button>
@@ -292,14 +367,15 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                 key={day.id}
                 type="button"
                 aria-pressed={selectedDay === day.dayNumber}
+                aria-current={selectedDay === 'all' && visibleDay === day.dayNumber ? 'true' : undefined}
                 onClick={() => setSelectedDay(day.dayNumber)}
-                className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === day.dayNumber ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
+                className={`rounded-full border px-3 py-2 text-xs font-semibold ${selectedDay === day.dayNumber || (selectedDay === 'all' && visibleDay === day.dayNumber) ? 'border-[#ff385c] bg-[#fff0f2] text-[#c62647]' : 'border-[#ddd]'}`}
               >
                 Day {day.dayNumber}
               </button>
             ))}
           </div>
-          {trip.days
+          {displayDays
             .filter(
               (day) => selectedDay === 'all' || day.dayNumber === selectedDay,
             )
@@ -313,23 +389,18 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               return (
                 <article
                   key={day.id}
+                  data-outfit-day={day.dayNumber}
                   className="rounded-2xl border border-[#EBEBEB] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 items-stretch"
                 >
-                  {/* Editorial 4:3 Flat-Lay Visual Preview */}
-                  <div className="lg:col-span-5 relative bg-[#F7F7F7] min-h-[220px]">
-                    <img
-                      src={day.outfit.imageUrl}
-                      alt={`${day.outfit.title} flat-lay preview`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-full object-cover aspect-[4/3] lg:aspect-auto"
-                    />
-                    <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-[#222222] text-xs font-semibold shadow-sm flex items-center gap-1.5">
+                  <div className="lg:col-span-5 bg-[#faf5f2] p-4">
+                    <div className="mb-3 inline-flex px-2.5 py-1 rounded-full bg-white text-[#222222] text-xs font-semibold gap-1.5">
                       <span
                         className="w-2 h-2 rounded-full"
                         style={{ backgroundColor: day.color }}
                       />
                       Day {day.dayNumber} · {day.city}
                     </div>
+                    <OutfitImageGenerator key={`${day.id}:${travelerId}:${profile}:${outfitStyle}`} day={day} profile={profile} style={outfitStyle} travelerId={travelerId} />
                   </div>
 
                   {/* Outfit Breakdown & Dress Code */}
@@ -347,7 +418,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           </h2>
                         </div>
 
-                        <button
+                        {!profile && <button
                           type="button"
                           onClick={() => onToggleOutfitFinalized(day.id)}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
@@ -360,7 +431,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           {day.outfit.finalized
                             ? 'Look Finalized'
                             : 'Finalize Look'}
-                        </button>
+                        </button>}
                       </div>
 
                       <div className="mt-4">
@@ -387,14 +458,14 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           <Shirt className="w-3.5 h-3.5" />
                           {day.outfit.vibe}
                         </span>
-                        <button
+                        {!profile && <button
                           type="button"
                           onClick={() => onOpenStylistForDay(day.dayNumber)}
                           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
                           Ask AI Stylist for swap
-                        </button>
+                        </button>}
                       </div>
                     </div>
                   </div>
@@ -719,7 +790,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                       {choice.name}
                     </h3>
                     <div className="mt-3 flex flex-wrap gap-2">
-                      {retailerSearchUrls(choice.name).map((store) => (
+                      {retailerSearchUrls(choice.name, choice.profile ?? trip.outfitProfiles?.[choice.travelerId] ?? 'men', choice.slot).map((store) => (
                         <a
                           key={store.name}
                           href={store.url}
@@ -748,7 +819,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                         className="rounded-lg bg-[#fff0f2] px-3 py-2 text-xs font-semibold text-[#c62647]"
                       >
                         I have this now
-                      </button>
+                        </button>
                       <button
                         type="button"
                         onClick={() =>
