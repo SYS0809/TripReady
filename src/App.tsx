@@ -222,14 +222,6 @@ export default function App() {
           ...prev.sharedOutfitOverrides,
           [dayId]: { ...prev.sharedOutfitOverrides?.[dayId], ...patch },
         } : prev.sharedOutfitOverrides,
-        outfitOverrides: dayId && prev.outfitOverrides ? Object.fromEntries(
-          Object.entries(prev.outfitOverrides).map(([traveler, days]) => [traveler, {
-            ...days,
-            ...(days[dayId] ? { [dayId]: Object.fromEntries(
-              Object.entries(days[dayId]).filter(([field]) => !(field in patch)),
-            ) } : {}),
-          }]),
-        ) : prev.outfitOverrides,
         days: prev.days.map((d) => d.dayNumber === dayNumber
           ? { ...d, outfit: { ...d.outfit, ...patch } }
           : d),
@@ -617,7 +609,8 @@ export default function App() {
         onCreateTrip={handleCreateTrip}
       />
 
-      <AIStylistDrawer
+      {stylistOpen && <AIStylistDrawer
+        key={JSON.stringify([activeTrip.id, stylistTravelerId, stylistDayNumber])}
         isOpen={stylistOpen}
         trip={stylistTravelerId ? { ...activeTrip, days: activeTrip.days.map((day) => ({ ...day, outfit: resolveTravelerOutfit(activeTrip, day, stylistTravelerId) })) } : activeTrip}
         selectedDayNumber={stylistDayNumber}
@@ -625,7 +618,7 @@ export default function App() {
         onClose={() => setStylistOpen(false)}
         onApplyOutfitPatch={handleApplyOutfitPatch}
         onAddGearSuggestion={handleAddGearSuggestion}
-      />
+      />}
     </div>
   );
 }
