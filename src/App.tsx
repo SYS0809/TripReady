@@ -290,7 +290,7 @@ export default function App() {
   return (
     <div className="min-h-screen lg:h-screen flex flex-col bg-white text-[#222222] lg:overflow-hidden">
       {/* Demo Key Quota or Auth Banner (if triggered) */}
-      {mapsQuotaExceeded && (
+      {activeSection !== 'outfits' && mapsQuotaExceeded && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
@@ -306,7 +306,7 @@ export default function App() {
           </span>
         </div>
       )}
-      {!mapsQuotaExceeded && mapsAuthError && (
+      {activeSection !== 'outfits' && !mapsQuotaExceeded && mapsAuthError && (
         <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps failed to authorize this domain or key. Ensure your{' '}
@@ -345,7 +345,9 @@ export default function App() {
 
         {/* Desktop 58% Left Scrollable Workspace + 42% Right Sticky Google Map */}
         <div className="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0">
-          <main className="w-full lg:w-[58%] lg:h-full lg:overflow-y-auto workspace-scroll px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10">
+          <main
+            className={`w-full ${activeSection === 'outfits' ? '' : 'lg:w-[58%]'} lg:h-full lg:overflow-y-auto workspace-scroll px-4 sm:px-6 lg:px-8 py-6 pb-24 lg:pb-10`}
+          >
             {activeSection === 'overview' && (
               <OverviewView
                 trip={activeTrip}
@@ -555,7 +557,9 @@ export default function App() {
           </main>
 
           {/* Right 42% Sticky Interactive Google Map */}
-          <aside className="no-print w-full lg:w-[42%] h-[380px] lg:h-full shrink-0">
+          <aside
+            className={`no-print ${activeSection === 'outfits' ? 'hidden' : ''} w-full lg:w-[42%] h-[380px] lg:h-full shrink-0`}
+          >
             <TripMapPanel
               mapsApiKey={mapsApiKey}
               mapsConfigReady={mapsConfigReady}
