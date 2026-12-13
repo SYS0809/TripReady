@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { X, Sparkles, Loader2, Check, Plus, Shirt, ShoppingBag } from 'lucide-react';
 import type { AIStylistSuggestion, Trip } from '../types/trip';
 import { formatMoney } from '../utils/tripLogic';
@@ -36,6 +36,8 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<AIStylistSuggestion[]>([]);
   const [appliedIds, setAppliedIds] = useState<Record<string, boolean>>({});
+  const requestRef = useRef<AbortController | null>(null);
+  useEffect(() => () => { requestRef.current?.abort(); }, []);
 
   if (!isOpen) return null;
 
@@ -48,9 +50,13 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
 
     setLoading(true);
     setError(null);
+    const controller = new AbortController();
+    requestRef.current?.abort();
+    requestRef.current = controller;
     try {
       const res = await fetch('/api/ai/stylist', {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           destination: trip.destination,
@@ -72,11 +78,11 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
       if (!res.ok) {
         throw new Error(data.error || 'Could not reach AI Stylist.');
       }
-      setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
+      if (!controller.signal.aborted) setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load stylist ideas.');
+      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Failed to load stylist ideas.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted) setLoading(false);
     }
   };
 

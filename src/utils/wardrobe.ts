@@ -10,6 +10,7 @@ export interface WardrobeChoice {
   slot: WardrobeSlot;
   status: WardrobeStatus;
   packed: boolean;
+  profile?: 'men' | 'women';
 }
 export interface OutfitPiece {
   key: string;
@@ -76,6 +77,7 @@ export function setWardrobeChoice(
           status === 'closet' && previous?.status === 'closet'
             ? previous.packed
             : false,
+        profile: previous?.profile ?? trip.outfitProfiles?.[travelerId] ?? 'men',
       },
     ],
   };
@@ -100,7 +102,21 @@ export function toggleWardrobePacked(
 
 export function retailerSearchUrls(
   query: string,
+  profile?: 'men' | 'women',
+  slot?: WardrobeSlot,
 ): Array<{ name: string; url: string }> {
+  if (profile) {
+    let item = query;
+    if (slot === 'footwear') {
+      if (/sandal/i.test(query)) item = 'walking sandals';
+      else if (/loafer/i.test(query)) item = 'loafers';
+      else if (/flats/i.test(query)) item = 'comfortable flats';
+      else if (/trail|hik/i.test(query)) item = 'trail walking shoes';
+      else if (/trainer|sneaker|walking shoe/i.test(query)) item = 'walking trainers';
+      else if (/closed.toe/i.test(query)) item = 'comfortable closed toe shoes';
+    }
+    query = `${profile} ${item}`;
+  }
   const encoded = encodeURIComponent(query);
   return [
     { name: 'Amazon', url: `https://www.amazon.in/s?k=${encoded}` },

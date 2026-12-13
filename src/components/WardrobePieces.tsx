@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { Trip } from '../types/trip';
 import {
   retailerSearchUrls,
@@ -18,7 +17,6 @@ interface Props {
 }
 
 export function WardrobePieces({ trip, travelerId, pieces, onChange }: Props) {
-  const [openKey, setOpenKey] = useState<string | null>(null);
   if (!travelerId)
     return (
       <p className="text-sm text-[#717171]">
@@ -31,14 +29,13 @@ export function WardrobePieces({ trip, travelerId, pieces, onChange }: Props) {
         const choice = (trip.wardrobeChoices ?? []).find(
           (item) => item.key === piece.key && item.travelerId === travelerId,
         );
-        const isOpen = openKey === piece.key;
         return (
           <div
             key={piece.key}
             className="rounded-xl border border-[#e9e5e3] bg-white p-3"
           >
             <p className="text-[11px] font-bold uppercase tracking-wide text-[#8a7779]">
-              {piece.label} · {piece.days.map((day) => 'Day ' + day).join(', ')}
+              {piece.label}{piece.days.length > 0 && ` · ${piece.days.map((day) => 'Day ' + day).join(', ')}`}
             </p>
             <p className="mt-1 text-sm font-semibold text-[#222]">
               {piece.name}
@@ -80,25 +77,15 @@ export function WardrobePieces({ trip, travelerId, pieces, onChange }: Props) {
               >
                 Need to buy
               </button>
-              {choice?.status === 'need' && (
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpenKey(isOpen ? null : piece.key)}
-                  className="rounded-full px-3 py-1.5 text-xs font-semibold text-[#d52f50] hover:underline"
-                >
-                  {isOpen ? 'Hide stores' : 'Find in stores'}
-                </button>
-              )}
             </div>
-            {choice?.status === 'need' && isOpen && (
+            {choice?.status === 'need' && (
               <div className="mt-3 rounded-lg bg-[#faf8f7] p-3">
                 <p className="mb-2 text-xs text-[#717171]">
                   Search results open on the retailer’s site. Prices and
                   availability vary.
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  {retailerSearchUrls(piece.name).map((store) => (
+                  {retailerSearchUrls(piece.name, choice.profile ?? trip.outfitProfiles?.[travelerId] ?? 'men', piece.slot).map((store) => (
                     <a
                       key={store.name}
                       href={store.url}
