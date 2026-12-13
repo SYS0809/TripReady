@@ -58,7 +58,10 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
     finally { if (isActive()) setPending(null); }
   }
   return <section className="rounded-xl bg-[#faf9f7] p-4" aria-label={`Generate an outfit image for day ${day.dayNumber}`}>
-    {!images.free && !images.gemini && <div role="status" className="mb-4 flex min-h-[220px] items-center justify-center rounded-xl bg-[#f1eeeb] p-6 text-center text-sm text-[#717171]">{pending === 'free' ? 'Creating your outfit image…' : queued ? 'Waiting for the previous day’s image…' : 'Your outfit image is unavailable. You can try again.'}</div>}
+    {!images.free && !images.gemini && <div className="mb-4">
+      {day.outfit.imageUrl && <img src={day.outfit.imageUrl} loading="lazy" referrerPolicy="no-referrer" alt={`Original outfit inspiration for day ${day.dayNumber}`} className="w-full rounded-xl" />}
+      <p role="status" className="mt-2 text-sm text-[#717171]">{pending === 'free' ? 'Creating your outfit image…' : queued ? 'Waiting for the previous day’s image…' : 'Personalized image unavailable; showing the original inspiration.'}</p>
+    </div>}
     {(images.free || images.gemini) && <div className="mb-4 grid gap-3">{(['free', 'gemini'] as const).map((provider) => images[provider] && <figure key={provider}><img src={images[provider]} loading="lazy" alt={`${provider === 'gemini' ? 'Gemini' : 'Free-tier'} generated outfit for day ${day.dayNumber}`} className="w-full rounded-xl" /><figcaption className="mt-1 text-xs text-[#717171]">{provider === 'gemini' ? 'Gemini' : 'Free-tier'} · AI-generated styling inspiration; details may vary</figcaption></figure>)}</div>}
     <p className="text-sm font-semibold">Create an image for this outfit</p>
     <p className="mt-1 text-xs text-[#717171]">Free-tier images are created one day at a time and saved in this browser. Gemini is optional and may incur a charge.</p>

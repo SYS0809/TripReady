@@ -35,7 +35,7 @@ export function WardrobePieces({ trip, travelerId, pieces, onChange }: Props) {
             className="rounded-xl border border-[#e9e5e3] bg-white p-3"
           >
             <p className="text-[11px] font-bold uppercase tracking-wide text-[#8a7779]">
-              {piece.label} · {piece.days.map((day) => 'Day ' + day).join(', ')}
+              {piece.label}{piece.days.length > 0 && ` · ${piece.days.map((day) => 'Day ' + day).join(', ')}`}
             </p>
             <p className="mt-1 text-sm font-semibold text-[#222]">
               {piece.name}

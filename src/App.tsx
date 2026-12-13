@@ -79,6 +79,7 @@ export default function App() {
   );
   const [stylistOpen, setStylistOpen] = useState(false);
   const [stylistDayNumber, setStylistDayNumber] = useState<number>(2);
+  const [stylistTravelerId, setStylistTravelerId] = useState<string | null>(null);
 
   const [mapsApiKey, setMapsApiKey] = useState<string>(
     () => import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '',
@@ -202,20 +203,25 @@ export default function App() {
     dayNumber: number,
     patch: NonNullable<AIStylistSuggestion['outfitPatch']>,
   ) => {
-    updateActiveTrip((prev) => ({
-      ...prev,
-      days: prev.days.map((d) =>
-        d.dayNumber === dayNumber
-          ? {
-              ...d,
-              outfit: {
-                ...d.outfit,
-                ...patch,
-              },
-            }
-          : d,
-      ),
-    }));
+    updateActiveTrip((prev) => {
+      const dayId = prev.days.find((day) => day.dayNumber === dayNumber)?.id;
+      if (stylistTravelerId && dayId) return {
+        ...prev,
+        outfitOverrides: {
+          ...prev.outfitOverrides,
+          [stylistTravelerId]: {
+            ...prev.outfitOverrides?.[stylistTravelerId],
+            [dayId]: { ...prev.outfitOverrides?.[stylistTravelerId]?.[dayId], ...patch },
+          },
+        },
+      };
+      return {
+        ...prev,
+        days: prev.days.map((d) => d.dayNumber === dayNumber
+          ? { ...d, outfit: { ...d.outfit, ...patch } }
+          : d),
+      };
+    });
   };
 
   const handleAddGearSuggestion = (sug: AIStylistSuggestion) => {
@@ -340,7 +346,7 @@ export default function App() {
         <LeftNavRail
           activeSection={activeSection}
           onSelectSection={(sec) => setActiveSection(sec)}
-          onOpenStylist={() => setStylistOpen(true)}
+          onOpenStylist={() => { setStylistTravelerId(null); setStylistOpen(true); }}
         />
 
         {/* Desktop 58% Left Scrollable Workspace + 42% Right Sticky Google Map */}
@@ -358,7 +364,7 @@ export default function App() {
                   setActiveDayNumber(dayNum);
                   setSelectedStopId(null);
                 }}
-                onOpenStylist={() => setStylistOpen(true)}
+                onOpenStylist={() => { setStylistTravelerId(null); setStylistOpen(true); }}
               />
             )}
 
@@ -490,7 +496,8 @@ export default function App() {
                     toggleShoppingItemPurchased(prev, shoppingId),
                   )
                 }
-                onOpenStylistForDay={(dayNum) => {
+                onOpenStylistForDay={(dayNum, travelerId) => {
+                  setStylistTravelerId(travelerId ?? null);
                   setStylistDayNumber(dayNum);
                   setStylistOpen(true);
                 }}

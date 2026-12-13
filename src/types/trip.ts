@@ -151,6 +151,7 @@ export interface BudgetExpense {
 }
 
 export interface Trip {
+  outfitOverrides?: Record<string, Record<string, NonNullable<AIStylistSuggestion['outfitPatch']>>>;
   outfitProfiles?: Record<string, 'men' | 'women'>;
   outfitStyles?: Record<string, 'classic' | 'casual' | 'modest'>;
   id: string;

@@ -39,7 +39,7 @@ interface OutfitsPackingViewProps {
   onUpdatePackingQty: (itemId: string, delta: number) => void;
   onAddPackingItem: (item: Omit<PackingItem, 'id'>) => void;
   onToggleShoppingPurchased: (shoppingItemId: string) => void;
-  onOpenStylistForDay: (dayNumber: number) => void;
+  onOpenStylistForDay: (dayNumber: number, travelerId?: string) => void;
 }
 
 type SubTab = 'outfits' | 'capsule' | 'packing' | 'shopping';
@@ -73,10 +73,11 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   const profile = trip.outfitProfiles?.[travelerId] ?? 'men';
   const outfitStyle = trip.outfitStyles?.[travelerId] ?? 'casual';
   const displayDays = useMemo(
-    () => trip.days.map((day) => ({ ...day, outfit: outfitForProfile(day, profile, trip, outfitStyle) })),
-    [trip.days, trip.destination, trip.styleVibe, profile, outfitStyle],
+    () => trip.days.map((day) => ({ ...day, outfit: { ...outfitForProfile(day, profile, trip, outfitStyle), ...trip.outfitOverrides?.[travelerId]?.[day.id] } })),
+    [trip.days, trip.destination, trip.styleVibe, trip.outfitOverrides, travelerId, profile, outfitStyle],
   );
   const allPieces = useMemo(() => outfitPieces(displayDays), [displayDays]);
+  const savedOtherPieces = choices.filter((choice) => choice.travelerId === travelerId && !allPieces.some((piece) => piece.key === choice.key));
 
   useEffect(() => {
     if (subTab !== 'outfits' || selectedDay !== 'all') return;
@@ -343,6 +344,11 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
               ) : null;
             },
           )}
+          {savedOtherPieces.length > 0 && <div className="space-y-3">
+            <h3 className="font-display font-bold">Previously saved pieces</h3>
+            <p className="text-sm text-[#717171]">These choices are from another outfit selection. Keep them for packing or shopping, or clear them below.</p>
+            <WardrobePieces trip={trip} travelerId={travelerId} onChange={onSetWardrobeChoice} pieces={savedOtherPieces.map((choice) => ({ ...choice, label: ({ top: 'Top', bottom: 'Bottom', footwear: 'Footwear', outerwear: 'Layer', accessory: 'Accessories' } as const)[choice.slot], days: [] }))} />
+          </div>}
         </section>
       )}
 
@@ -418,8 +424,9 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           </h2>
                         </div>
 
-                        {!profile && <button
+                        <button
                           type="button"
+                          title="Finalization is shared across travelers for this day"
                           onClick={() => onToggleOutfitFinalized(day.id)}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                             day.outfit.finalized
@@ -431,7 +438,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           {day.outfit.finalized
                             ? 'Look Finalized'
                             : 'Finalize Look'}
-                        </button>}
+                        </button>
                       </div>
 
                       <div className="mt-4">
@@ -458,14 +465,14 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                           <Shirt className="w-3.5 h-3.5" />
                           {day.outfit.vibe}
                         </span>
-                        {!profile && <button
+                        <button
                           type="button"
-                          onClick={() => onOpenStylistForDay(day.dayNumber)}
+                          onClick={() => onOpenStylistForDay(day.dayNumber, travelerId)}
                           className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#FF385C] hover:underline cursor-pointer"
                         >
                           <Sparkles className="w-3.5 h-3.5" />
                           Ask AI Stylist for swap
-                        </button>}
+                        </button>
                       </div>
                     </div>
                   </div>
