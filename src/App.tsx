@@ -217,6 +217,18 @@ export default function App() {
       };
       return {
         ...prev,
+        sharedOutfitOverrides: dayId ? {
+          ...prev.sharedOutfitOverrides,
+          [dayId]: { ...prev.sharedOutfitOverrides?.[dayId], ...patch },
+        } : prev.sharedOutfitOverrides,
+        outfitOverrides: dayId && prev.outfitOverrides ? Object.fromEntries(
+          Object.entries(prev.outfitOverrides).map(([traveler, days]) => [traveler, {
+            ...days,
+            ...(days[dayId] ? { [dayId]: Object.fromEntries(
+              Object.entries(days[dayId]).filter(([field]) => !(field in patch)),
+            ) } : {}),
+          }]),
+        ) : prev.outfitOverrides,
         days: prev.days.map((d) => d.dayNumber === dayNumber
           ? { ...d, outfit: { ...d.outfit, ...patch } }
           : d),

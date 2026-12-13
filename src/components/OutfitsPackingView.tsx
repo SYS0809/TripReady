@@ -73,8 +73,8 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
   const profile = trip.outfitProfiles?.[travelerId] ?? 'men';
   const outfitStyle = trip.outfitStyles?.[travelerId] ?? 'casual';
   const displayDays = useMemo(
-    () => trip.days.map((day) => ({ ...day, outfit: { ...outfitForProfile(day, profile, trip, outfitStyle), ...trip.outfitOverrides?.[travelerId]?.[day.id] } })),
-    [trip.days, trip.destination, trip.styleVibe, trip.outfitOverrides, travelerId, profile, outfitStyle],
+    () => trip.days.map((day) => ({ ...day, outfit: { ...outfitForProfile(day, profile, trip, outfitStyle), ...trip.sharedOutfitOverrides?.[day.id], ...trip.outfitOverrides?.[travelerId]?.[day.id] } })),
+    [trip.days, trip.destination, trip.styleVibe, trip.sharedOutfitOverrides, trip.outfitOverrides, travelerId, profile, outfitStyle],
   );
   const allPieces = useMemo(() => outfitPieces(displayDays), [displayDays]);
   const savedOtherPieces = choices.filter((choice) => choice.travelerId === travelerId && !allPieces.some((piece) => piece.key === choice.key));

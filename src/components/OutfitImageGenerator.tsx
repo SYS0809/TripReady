@@ -35,7 +35,7 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
   const fingerprint = JSON.stringify({ version: 2, travelerId, dayId: day.id, ...payload });
   useEffect(() => {
     let active = true;
-    setImages({}); setError(''); setQueued(true);
+    setImages({}); setError(''); setPending(null); setQueued(true);
     enqueue(async () => {
       if (!active) return;
       const [free, gemini] = await Promise.all(['free', 'gemini'].map((provider) => cached(`${provider}:${fingerprint}`).catch(() => undefined)));
