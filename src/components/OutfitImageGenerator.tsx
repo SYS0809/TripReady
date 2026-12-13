@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { TripDay } from '../types/trip';
 import type { OutfitProfile, OutfitStyle } from '../utils/outfitProfiles';
+import { createAvailabilityProbe } from '../utils/imageAvailability';
 
 type Provider = 'free' | 'gemini';
 let imageQueue: Promise<void> = Promise.resolve();
-let availability: Promise<boolean> | undefined;
-function generationAvailable(): Promise<boolean> {
-  return availability ??= fetch('/api/ai/outfit-image').then(async (response) => response.ok && (await response.json()).enabled === true).catch(() => false);
-}
+const generationAvailable = createAvailabilityProbe();
 function enqueue(task: () => Promise<void>) {
   imageQueue = imageQueue.catch(() => undefined).then(task);
 }
@@ -36,6 +34,8 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
   const [error, setError] = useState('');
   const [queued, setQueued] = useState(true);
   const [enabled, setEnabled] = useState(false);
+  const [probeFailed, setProbeFailed] = useState(false);
+  const [probeAttempt, setProbeAttempt] = useState(0);
   const payload = { profile, style, city: day.city, weather: `${day.weather.condition}, ${day.weather.highC}°C, ${day.weather.rainChancePct}% rain`, top: day.outfit.top, bottom: day.outfit.bottom, footwear: day.outfit.footwear, outerwear: day.outfit.outerwear, accessory: day.outfit.accessory };
   const fingerprint = JSON.stringify({ version: 2, travelerId, dayId: day.id, ...payload });
   const latestFingerprint = useRef(fingerprint);
@@ -45,12 +45,12 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
   const isCurrent = () => mounted.current && latestFingerprint.current === fingerprint;
   useEffect(() => {
     let active = true;
-    setImages({}); setError(''); setPending(null); setQueued(true); setEnabled(false);
+    setImages({}); setError(''); setPending(null); setQueued(true); setEnabled(false); setProbeFailed(false);
     enqueue(async () => {
       const available = await generationAvailable();
       if (!active || !isCurrent()) return;
-      setEnabled(available);
-      if (!available) { setQueued(false); return; }
+      setEnabled(available === 'available');
+      if (available !== 'available') { setProbeFailed(available === 'error'); setQueued(false); return; }
       const [free, gemini] = await Promise.all(['free', 'gemini'].map((provider) => cached(`${provider}:${fingerprint}`).catch(() => undefined)));
       if (!active || !isCurrent()) return;
       setImages({ free, gemini });
@@ -58,7 +58,7 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
       if (!free) await generate('free', () => active && isCurrent());
     });
     return () => { active = false; };
-  }, [fingerprint]);
+  }, [fingerprint, probeAttempt]);
   async function generate(provider: Provider, isActive: () => boolean = isCurrent) {
     if (!isActive()) return;
     setPending(provider); setError('');
@@ -77,6 +77,7 @@ export function OutfitImageGenerator({ day, profile, style, travelerId }: { day:
       <p role="status" className="mt-2 text-sm text-[#717171]">{pending === 'free' ? 'Creating your outfit image…' : queued ? 'Waiting for the previous day’s image…' : enabled ? 'Personalized image unavailable; showing the original inspiration.' : 'Original outfit inspiration.'}</p>
     </div>}
     {(images.free || images.gemini) && <div className="mb-4 grid gap-3">{(['free', 'gemini'] as const).map((provider) => images[provider] && <figure key={provider}><img src={images[provider]} loading="lazy" alt={`${provider === 'gemini' ? 'Gemini' : 'Free-tier'} generated outfit for day ${day.dayNumber}`} className="w-full rounded-xl" /><figcaption className="mt-1 text-xs text-[#717171]">{provider === 'gemini' ? 'Gemini' : 'Free-tier'} · AI-generated styling inspiration; details may vary</figcaption></figure>)}</div>}
+    {probeFailed && <div role="alert" className="text-sm text-[#717171]">Could not check image generation availability. <button type="button" onClick={() => setProbeAttempt((attempt) => attempt + 1)} className="font-semibold text-[#c62647] underline">Retry check</button></div>}
     {enabled && <><p className="text-sm font-semibold">Create an image for this outfit</p>
     <p className="mt-1 text-xs text-[#717171]">Free-tier images are created one day at a time and saved in this browser. Gemini is optional and may incur a charge.</p>
     <div className="mt-3 flex flex-wrap gap-2">
