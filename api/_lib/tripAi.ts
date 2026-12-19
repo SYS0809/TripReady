@@ -114,6 +114,7 @@ type GenerationRequest = {
   config: Record<string, any>;
   isValidJson?: (parsed: any) => boolean;
   normalize?: (parsed: any) => any;
+  sanitizeOptional?: (parsed: any) => any;
   maxTokens: number;
   profile?: 'compact' | 'minimal';
   compactRetry?: GenerationRequest;
@@ -174,7 +175,8 @@ async function generateContentWithRetry(providers: ReturnType<typeof getAIClient
       let envelope: any;
       try { envelope = JSON.parse(choice.message.content); }
       catch { throw new ResponseValidationError('json_parse', '$'); }
-      const value = wrapped ? envelope?.items : envelope;
+      const candidate = wrapped ? envelope?.items : envelope;
+      const value = request.sanitizeOptional ? request.sanitizeOptional(candidate) : candidate;
       const issue = schemaIssue(value, schema, wrapped ? '$.items' : '$');
       if (issue) throw new ResponseValidationError('schema', issue);
       const parsed = request.normalize ? request.normalize(value) : value;
@@ -326,6 +328,8 @@ Requirements:
     return true;
   };
 
+  const validEstimate = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0;
   const makeCompact = (minimal: boolean): GenerationRequest => ({
     profile: minimal ? 'minimal' : 'compact',
     minRetryMs: diffDays >= 8 ? 24_000 : 16_000,
@@ -333,7 +337,7 @@ Requirements:
     contents: `Plan exactly ${diffDays} consecutive days for ${destination.trim()} from ${startDate} to ${endDate}.
 Travel style: ${String(styleVibe || "Leisure sightseeing").slice(0, 140)}.
 Named cities: ${cityScope || 'none'}; country codes: ${countryScope || 'use the requested cities’ countries'}.
-Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : 'Use at most a short phrase per optional field.'}`,
+Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : 'Use short optional fields. Optionally include estimatedCostUsd: one nonnegative USD estimate for all travelers (group size: ${travelerNames.length}). Use 0 only if known free; omit if unknown.'}`,
     config: {
       systemInstruction: 'Return a small valid JSON itinerary. Never add cities outside the requested scope.',
       responseSchema: {
@@ -346,13 +350,26 @@ Use only those places. Cover every named city if there are enough days. Each day
                 type: Type.OBJECT, required: ['title', 'lat', 'lng'], properties: {
                   title: { type: Type.STRING }, lat: { type: Type.NUMBER }, lng: { type: Type.NUMBER },
                   city: { type: Type.STRING }, countryCode: { type: Type.STRING },
-                  ...(!minimal ? { locationName: { type: Type.STRING } } : {}),
+                  ...(!minimal ? { locationName: { type: Type.STRING }, estimatedCostUsd: { type: Type.NUMBER } } : {}),
                 },
               } },
             },
           } },
         },
       },
+    },
+    // Optional prices cannot reject an otherwise valid itinerary.
+    sanitizeOptional: minimal ? undefined : (value) => {
+      if (!Array.isArray(value?.days)) return value;
+      return { ...value, days: value.days.map((day: any) => {
+        if (!Array.isArray(day?.stops)) return day;
+        return { ...day, stops: day.stops.map((stop: any) => {
+          if (!stop || typeof stop !== 'object' || Array.isArray(stop) ||
+              validEstimate(stop.estimatedCostUsd)) return stop;
+          const { estimatedCostUsd: _, ...rest } = stop;
+          return rest;
+        }) };
+      }) };
     },
     normalize: (value) => ({
       compact: true,
@@ -363,7 +380,8 @@ Use only those places. Cover every named city if there are enough days. Each day
           title: stop.title, locationName: (!minimal && stop.locationName) || stop.title,
           lat: stop.lat, lng: stop.lng, city: stop.city ?? day.city, countryCode: stop.countryCode ?? day.countryCode,
           timeBlock: stop.timeBlock ?? slots[j], timeLabel: ['10:00 AM', '02:00 PM', '07:00 PM'][j],
-          transitNote: 'Check local travel time.', estimatedCostUsd: 0,
+          transitNote: 'Check local travel time.',
+          estimatedCostUsd: !minimal && validEstimate(stop.estimatedCostUsd) ? stop.estimatedCostUsd : undefined,
         })),
       })),
     }),
@@ -639,8 +657,8 @@ Use only those places. Cover every named city if there are enough days. Each day
           lat: s.lat,
           lng: s.lng,
           transitNote: s.transitNote || 'Short taxi or walk',
-          estimatedCostUsd: raw.compact ? 0 : Number(s.estimatedCostUsd) || 35,
-          ...(raw.compact ? { costEstimateAvailable: false } : {}),
+          estimatedCostUsd: raw.compact ? s.estimatedCostUsd ?? 0 : Number(s.estimatedCostUsd) || 35,
+          ...(raw.compact ? { costEstimateAvailable: validEstimate(s.estimatedCostUsd) } : {}),
           notes: s.notes || '',
         })
       ),

@@ -352,3 +352,31 @@ test('reports only safe schema, date, and destination diagnostics', async () => 
     assert.doesNotMatch(JSON.stringify(observed), /private test marker/);
   } finally { console.warn = original; }
 });
+
+test('compact trip preserves priced and free stops without rejecting missing or invalid estimates', async () => {
+  const fixture = compactHighlands();
+  const setCosts = (day: number, costs: unknown[]) => ({
+    ...fixture.days[day],
+    stops: fixture.days[day].stops.map((s, i) => ({ ...s, estimatedCostUsd: costs[i] })),
+  });
+  const payload = { days: [setCosts(0,[0,12.5,undefined]),setCosts(1,[-5,"25",null]),...fixture.days.slice(2)] };
+  await withStubbedProviders([compactReply(payload)], async urls => {
+    const trip = await generateTripPlan(highlandsBody);
+    const results = trip.days.slice(0,2).flatMap((day: {stops: Array<{estimatedCostUsd:number;costEstimateAvailable:boolean}>}) =>
+      day.stops.map(stop => [stop.estimatedCostUsd,stop.costEstimateAvailable]));
+    assert.deepEqual(results, [[0,true],[12.5,true],[0,false],[0,false],[0,false],[0,false]]);
+    assert.equal(urls.length, 1);
+  });
+});
+
+test('the minimal retry still omits estimates', async () => {
+  const incomplete = () => Response.json({ choices: [{finish_reason:'length'}] });
+  const payload = compactHighlands();
+  const priced = {...payload.days[0].stops[0],estimatedCostUsd:25};
+  payload.days[0].stops[0] = priced;
+  await withStubbedProviders([incomplete(),incomplete(),compactReply(payload)], async urls => {
+    const trip = await generateTripPlan(highlandsBody);
+    assert.equal(trip.days[0].stops[0].costEstimateAvailable,false);
+    assert.equal(urls.length,3);
+  });
+});
