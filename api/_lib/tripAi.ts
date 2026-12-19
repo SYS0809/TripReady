@@ -46,6 +46,7 @@ function getAIClient() {
 }
 
 function schemaIssue(value: any, schema: any, path = '$'): string | undefined {
+  if (value === null && schema.nullable === true) return;
   switch (schema.type) {
     case 'object':
       if (value === null || typeof value !== 'object' || Array.isArray(value)) return path;
@@ -183,7 +184,19 @@ async function generateContentWithRetry(providers: ReturnType<typeof getAIClient
       if (request.isValidJson && !request.isValidJson(parsed)) {
         throw new ResponseValidationError('stylist_shape', '$.items');
       }
+      // Coverage only: no prices, trip text, or rejected model values in logs.
+      const costCoverage = request.profile ? (() => {
+        const stops: { estimatedCostUsd?: number }[] = parsed.days.flatMap((day: any) => day.stops);
+        const estimated = stops.filter(stop => typeof stop.estimatedCostUsd === 'number');
+        return {
+          costEstimateStops: estimated.length,
+          freeStops: estimated.filter(stop => stop.estimatedCostUsd === 0).length,
+          costUnknownStops: stops.length - estimated.length,
+          totalStops: stops.length,
+        };
+      })() : {};
       console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
+        ...costCoverage,
         feature, generationProfile: request.profile || 'full', attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens) }));
       return parsed;
@@ -337,7 +350,7 @@ Requirements:
     contents: `Plan exactly ${diffDays} consecutive days for ${destination.trim()} from ${startDate} to ${endDate}.
 Travel style: ${String(styleVibe || "Leisure sightseeing").slice(0, 140)}.
 Named cities: ${cityScope || 'none'}; country codes: ${countryScope || 'use the requested cities’ countries'}.
-Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : 'Use short optional fields. Optionally include estimatedCostUsd: one nonnegative USD estimate for all travelers (group size: ${travelerNames.length}). Use 0 only if known free; omit if unknown.'}`,
+Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : `For EVERY stop, include estimatedCostUsd. Give a rough USD total for admission or the activity itself for all ${travelerNames.length} travelers when typical pricing is known. Use a single number: 0 means genuinely free, a positive number is an estimate, and null means insufficient information. Do not omit the key; do not treat unknown as free. Keep all text short.`}`,
     config: {
       systemInstruction: 'Return a small valid JSON itinerary. Never add cities outside the requested scope.',
       responseSchema: {
@@ -347,10 +360,10 @@ Use only those places. Cover every named city if there are enough days. Each day
               city: { type: Type.STRING }, countryCode: { type: Type.STRING },
               ...(!minimal ? { headline: { type: Type.STRING } } : {}),
               stops: { type: Type.ARRAY, items: {
-                type: Type.OBJECT, required: ['title', 'lat', 'lng'], properties: {
+                type: Type.OBJECT, required: ['title', 'lat', 'lng', ...(!minimal ? ['estimatedCostUsd'] : [])], properties: {
                   title: { type: Type.STRING }, lat: { type: Type.NUMBER }, lng: { type: Type.NUMBER },
                   city: { type: Type.STRING }, countryCode: { type: Type.STRING },
-                  ...(!minimal ? { locationName: { type: Type.STRING }, estimatedCostUsd: { type: Type.NUMBER } } : {}),
+                  ...(!minimal ? { locationName: { type: Type.STRING }, estimatedCostUsd: { type: Type.NUMBER, nullable: true } } : {}),
                 },
               } },
             },
@@ -366,8 +379,7 @@ Use only those places. Cover every named city if there are enough days. Each day
         return { ...day, stops: day.stops.map((stop: any) => {
           if (!stop || typeof stop !== 'object' || Array.isArray(stop) ||
               validEstimate(stop.estimatedCostUsd)) return stop;
-          const { estimatedCostUsd: _, ...rest } = stop;
-          return rest;
+          return { ...stop, estimatedCostUsd: null };
         }) };
       }) };
     },

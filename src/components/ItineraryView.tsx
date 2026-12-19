@@ -132,6 +132,9 @@ export const ItineraryView: React.FC<ItineraryViewProps> = ({
         {days.map((day, dayIndex) => {
           const isExpanded = expandedDays[day.id] ?? false;
           const isFocusedDay = activeDayNumber === day.dayNumber;
+          const hasCostCoverage = day.stops.some(stop => stop.costEstimateAvailable !== undefined);
+          const knownStops = day.stops.filter(stop => stop.costEstimateAvailable === true);
+          const estimatedStopSubtotal = knownStops.reduce((sum, stop) => sum + stop.estimatedCostUsd, 0);
           const WeatherIcon =
             day.weather.condition === 'Tropical Showers'
               ? CloudRain
@@ -211,6 +214,14 @@ export const ItineraryView: React.FC<ItineraryViewProps> = ({
                   <p className="text-xs text-[#717171] bg-[#F7F7F7] rounded-xl px-3.5 py-2">
                     Weather note: {day.weather.summary}
                   </p>
+
+                  {hasCostCoverage && (
+                    <p className="text-xs text-[#717171]">
+                      {knownStops.length
+                        ? `Estimated group cost for ${knownStops.length}/${day.stops.length} stops: ${formatMoney(estimatedStopSubtotal, displayCurrency)}`
+                        : 'No stop cost estimates for this day.'}
+                    </p>
+                  )}
 
                   <div className="space-y-3">
                     {day.stops.map((stop, stopIdx) => {

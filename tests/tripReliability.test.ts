@@ -380,3 +380,37 @@ test('the minimal retry still omits estimates', async () => {
     assert.equal(urls.length,3);
   });
 });
+
+test('regular compact generation asks for one nullable cost per stop and logs coverage only', async () => {
+  const fixture = compactHighlands();
+  const first = fixture.days[0];
+  const priced = { ...first.stops[0], estimatedCostUsd: 23.48 };
+  const free = { ...first.stops[1], estimatedCostUsd: 0 };
+  const missing = { ...first.stops[2], estimatedCostUsd: null };
+  const payload = { days: [{ ...first, stops: [priced, free, missing] }, ...fixture.days.slice(1)] };
+  const originalInfo = console.info;
+  const events: any[] = [];
+  console.info = line => events.push(JSON.parse(line));
+  try {
+    await withStubbedProviders([compactReply(payload)], async urls => {
+      const instrumented = globalThis.fetch;
+      let request: any;
+      globalThis.fetch = async (input, init) => {
+        request = JSON.parse(String(init?.body));
+        return instrumented(input, init);
+      };
+      const trip = await generateTripPlan({ ...highlandsBody, travelers: ['Adult A','Adult B'] });
+      assert.equal(urls.length, 1);
+      assert.equal(request.max_completion_tokens, 5300);
+      assert.match(request.messages[0].content, /"required":\["title","lat","lng","estimatedCostUsd"\]/);
+      assert.match(request.messages[1].content, /2 travelers/);
+      assert.equal(trip.days[0].stops[0].estimatedCostUsd, 23.48);
+      assert.equal(trip.days[0].stops[1].costEstimateAvailable, true);
+      assert.equal(trip.days[0].stops[2].costEstimateAvailable, false);
+    });
+    assert.deepEqual(events.map(({costEstimateStops,freeStops,costUnknownStops,totalStops}) =>
+      ({costEstimateStops,freeStops,costUnknownStops,totalStops})),
+      [{costEstimateStops:2,freeStops:1,costUnknownStops:28,totalStops:30}]);
+    assert.doesNotMatch(JSON.stringify(events), /23\.48|Adult A/);
+  } finally { console.info = originalInfo; }
+});
