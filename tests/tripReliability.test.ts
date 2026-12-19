@@ -369,14 +369,16 @@ test('compact trip preserves priced and free stops without rejecting missing or 
   });
 });
 
-test('the minimal retry still omits estimates', async () => {
+test('the minimal retry retains an available estimate without requiring it', async () => {
   const incomplete = () => Response.json({ choices: [{finish_reason:'length'}] });
   const payload = compactHighlands();
   const priced = {...payload.days[0].stops[0],estimatedCostUsd:25};
   payload.days[0].stops[0] = priced;
   await withStubbedProviders([incomplete(),incomplete(),compactReply(payload)], async urls => {
     const trip = await generateTripPlan(highlandsBody);
-    assert.equal(trip.days[0].stops[0].costEstimateAvailable,false);
+    assert.equal(trip.days[0].stops[0].costEstimateAvailable,true);
+    assert.equal(trip.days[0].stops[0].estimatedCostUsd,25);
+    assert.equal(trip.days[0].stops[1].costEstimateAvailable,false);
     assert.equal(urls.length,3);
   });
 });
@@ -443,4 +445,57 @@ test('compact regional plans inherit the day region for stops but reject an out-
     assert.equal(trip.days[0].city, 'Ubud');
     assert.equal(trip.days[0].stops[0].countryCode, 'ID');
   });
+});
+
+test('first Cloudflare fallback accepts singular Genting input and canonical labels with a matching country qualifier', async () => {
+  const result = compactHighlands();
+  const days = result.days.map((day, i) => ({
+    ...day, city: i < 6 ? 'Kuala Lumpur, Malaysia' : 'Genting Highlands (Malaysia)',
+  }));
+  await withStubbedProviders([
+    Response.json({error:{code:'json_validate_failed'}},{status:400}),
+    compactReply({days}),
+  ], async urls => {
+    const instrumented = globalThis.fetch;
+    const outgoing: any[] = [];
+    globalThis.fetch = async (input, init) => {
+      outgoing.push(JSON.parse(String(init?.body)));
+      return instrumented(input, init);
+    };
+    const trip = await generateTripPlan({...highlandsBody,destination:'Kuala Lumpur and Genting Highland'});
+    assert.deepEqual(urls.map(url=>new URL(url).hostname),['api.groq.com','api.cloudflare.com']);
+    assert.equal(trip.days.length,10);
+    assert.equal(trip.days[0].city,'Kuala Lumpur');
+    assert.equal(trip.days[9].city,'Genting Highlands');
+    assert.match(outgoing[1].messages[1].content,/Named cities: Kuala Lumpur \| Genting Highlands/);
+    assert.doesNotMatch(outgoing[1].messages[0].content,/"required":\["title","lat","lng","estimatedCostUsd"\]/);
+    assert.equal(outgoing[1].max_tokens,6200);
+  });
+});
+
+test('first Cloudflare fallback still rejects an unrelated city or a contradictory country qualifier', async () => {
+  const good = compactHighlands();
+  const wrongCity = {...good,days:good.days.map((day,i)=> i===9 ? {...day,city:'Langkawi'} : day)};
+  const wrongCountry = {...good,days:good.days.map((day,i)=> i===9 ? {...day,city:'Genting Highlands, Thailand'} : day)};
+  await withStubbedProviders([compactReply(wrongCity),compactReply(wrongCountry),compactReply(good)], async urls => {
+    const trip = await generateTripPlan({...highlandsBody,destination:'Kuala Lumpur and Genting Highland'});
+    assert.equal(urls.length,3);
+    assert.equal(trip.days[9].city,'Genting Highlands');
+  });
+});
+
+test('an invalid day array is diagnosed by type without logging provider content', async () => {
+  const good=compactHighlands();
+  const broken={...good,days:[good.days[0],['PRIVATE_DIAGNOSTIC_TEST'],...good.days.slice(2)]};
+  const events: any[] = [];
+  const original=console.warn;
+  console.warn = line => events.push(JSON.parse(line));
+  try {
+    await withStubbedProviders([compactReply(broken),compactReply(good)],async () => {
+      assert.equal((await generateTripPlan(highlandsBody)).days.length,10);
+    });
+    assert.equal(events[0].field,'$.days[1]');
+    assert.equal(events[0].observedJsonType,'array');
+    assert.doesNotMatch(JSON.stringify(events),/PRIVATE_DIAGNOSTIC_TEST/);
+  } finally { console.warn=original; }
 });

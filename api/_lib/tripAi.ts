@@ -1,5 +1,5 @@
 import process from 'node:process';
-import { matchesRequestedPlaces, requestedPlaces } from './itineraryScope.js';
+import { cityLabelForCountry, matchesRequestedPlaces, requestedPlaces } from './itineraryScope.js';
 
 const DAY_COLORS = ['#FF385C', '#008A05', '#0071C2', '#D97706', '#7C3AED', '#0F766E'];
 const OUTFIT_IMAGES = [
@@ -99,6 +99,7 @@ class ResponseValidationError extends AiHttpError {
     public readonly stage: 'finish_reason' | 'json_parse' | 'schema' | 'day_count' | 'day_date' |
       'stop_count' | 'stop_slot' | 'stop_coordinates' | 'stylist_shape',
     public readonly field: string,
+    public readonly observedJsonType?: string,
   ) { super(502, 'AI returned an incomplete response.'); }
 }
 
@@ -117,7 +118,8 @@ type GenerationRequest = {
   normalize?: (parsed: any) => any;
   sanitizeOptional?: (parsed: any) => any;
   maxTokens: number;
-  profile?: 'compact' | 'minimal';
+  profile?: 'compact' | 'fallback_compact' | 'minimal';
+  fallbackProfile?: GenerationRequest;
   compactRetry?: GenerationRequest;
   minRetryMs?: number;
 };
@@ -131,14 +133,15 @@ async function generateContentWithRetry(providers: ReturnType<typeof getAIClient
   const attempts = [...providers];
   for (const [index, ai] of attempts.entries()) {
     const retry = index >= providers.length;
-    const request = retry ? baseRequest.compactRetry ?? baseRequest : baseRequest;
+    const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
+    const request = retry ? baseRequest.compactRetry ?? baseRequest :
+      fallbackUsed ? baseRequest.fallbackProfile ?? baseRequest : baseRequest;
     const schema = request.config.responseSchema;
     const wrapped = schema.type === 'array';
     const outputSchema = wrapped
       ? { type: 'object', properties: { items: schema }, required: ['items'] }
       : schema;
     const attemptStarted = Date.now();
-    const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
     let usage: any;
     let finishReason: string | undefined;
     const maxTokens = ai.provider === 'cloudflare' ? Math.min(8192, Math.max(request.maxTokens, wrapped ? 3072 : request.maxTokens + (request.profile ? 900 : 1500))) : request.maxTokens;
@@ -179,7 +182,15 @@ async function generateContentWithRetry(providers: ReturnType<typeof getAIClient
       const candidate = wrapped ? envelope?.items : envelope;
       const value = request.sanitizeOptional ? request.sanitizeOptional(candidate) : candidate;
       const issue = schemaIssue(value, schema, wrapped ? '$.items' : '$');
-      if (issue) throw new ResponseValidationError('schema', issue);
+      if (issue) {
+        const path = issue.replace(wrapped ? /^\$\.items/ : /^\$/, '');
+        let observed = value;
+        for (const key of path.match(/[A-Za-z_][A-Za-z_0-9]*|\d+/g) || []) {
+          observed = observed?.[key];
+        }
+        const type = observed === null ? 'null' : Array.isArray(observed) ? 'array' : typeof observed;
+        throw new ResponseValidationError('schema', issue, type);
+      }
       const parsed = request.normalize ? request.normalize(value) : value;
       if (request.isValidJson && !request.isValidJson(parsed)) {
         throw new ResponseValidationError('stylist_shape', '$.items');
@@ -209,6 +220,7 @@ async function generateContentWithRetry(providers: ReturnType<typeof getAIClient
         status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
         validationStage: error instanceof ResponseValidationError ? error.stage : error instanceof DestinationMismatchError ? 'destination' : undefined,
         field: error instanceof ResponseValidationError ? error.field : error instanceof DestinationMismatchError ? '$.days' : undefined,
+        observedJsonType: error instanceof ResponseValidationError ? error.observedJsonType : undefined,
         remainingMs: Math.max(0, GENERATION_BUDGET_MS - (Date.now() - started)),
         inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens), reasoningTokens: tokenCount(usage?.completion_tokens_details?.reasoning_tokens) }));
       const formatError = error instanceof ResponseValidationError ||
@@ -345,15 +357,15 @@ Requirements:
 
   const validEstimate = (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value >= 0;
-  const makeCompact = (minimal: boolean): GenerationRequest => ({
-    profile: minimal ? 'minimal' : 'compact',
+  const makeCompact = (minimal: boolean, fallback = false): GenerationRequest => ({
+    profile: fallback ? 'fallback_compact' : minimal ? 'minimal' : 'compact',
     minRetryMs: diffDays >= 8 ? 24_000 : 16_000,
-    maxTokens: Math.min(minimal ? 4500 : 5400, (minimal ? 1450 : 1650) + diffDays * (minimal ? 275 : 365)),
+    maxTokens: Math.min(minimal && !fallback ? 4500 : 5400, (minimal && !fallback ? 1450 : 1650) + diffDays * (minimal && !fallback ? 275 : 365)),
     contents: `Plan exactly ${diffDays} consecutive days for ${destination.trim()} from ${startDate} to ${endDate}.
 Travel style: ${String(styleVibe || "Leisure sightseeing").slice(0, 140)}.
 Named cities: ${cityScope || 'none'}; country codes: ${countryScope || 'use the requested cities’ countries'}.
 ${regionScope ? `Named regions: ${regionScope}. Use an exact named region for its days and regional stops; use null on a day in an explicit city outside those regions. Do not add cities outside the requested cities or named regions.` : ''}
-Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : `For EVERY stop, include estimatedCostUsd. Give a rough USD total for admission or the activity itself for all ${travelerNames.length} travelers when typical pricing is known. Use a single number: 0 means genuinely free, a positive number is an estimate, and null means insufficient information. Do not omit the key; do not treat unknown as free. Keep all text short.`}`,
+Use only those places. Cover every named city if there are enough days. Return exactly ${diffDays} day objects in the days array (never a raw array, null, or a string in place of a day). Each day object must have its own city, countryCode and stops array. Group the trip into consecutive city blocks and include each named city as a day or stop. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal || fallback ? 'Return only the required keys unless you know a reasonable group admission cost in USD. In that case, you may add the numeric estimatedCostUsd to the stop; zero is only for known free activities.' : `For EVERY stop, include estimatedCostUsd. Give a rough USD total for admission or the activity itself for all ${travelerNames.length} travelers when typical pricing is known. Use a single number: 0 means genuinely free, a positive number is an estimate, and null means insufficient information. Do not omit the key; do not treat unknown as free. Keep all text short.`}`,
     config: {
       systemInstruction: 'Return a small valid JSON itinerary. Never add cities outside the requested scope.',
       responseSchema: {
@@ -364,11 +376,12 @@ Use only those places. Cover every named city if there are enough days. Each day
               ...(scope.regions.size ? { region: { type: Type.STRING, nullable: true } } : {}),
               ...(!minimal ? { headline: { type: Type.STRING } } : {}),
               stops: { type: Type.ARRAY, items: {
-                type: Type.OBJECT, required: ['title', 'lat', 'lng', ...(!minimal ? ['estimatedCostUsd'] : [])], properties: {
+                type: Type.OBJECT, required: ['title', 'lat', 'lng', ...(!minimal && !fallback ? ['estimatedCostUsd'] : [])], properties: {
                   title: { type: Type.STRING }, lat: { type: Type.NUMBER }, lng: { type: Type.NUMBER },
                   city: { type: Type.STRING }, countryCode: { type: Type.STRING },
                   ...(scope.regions.size ? { region: { type: Type.STRING, nullable: true } } : {}),
-                  ...(!minimal ? { locationName: { type: Type.STRING }, estimatedCostUsd: { type: Type.NUMBER, nullable: true } } : {}),
+                  ...(!minimal || fallback ? { locationName: { type: Type.STRING } } : {}),
+                  estimatedCostUsd: { type: Type.NUMBER, nullable: true },
                 },
               } },
             },
@@ -377,7 +390,7 @@ Use only those places. Cover every named city if there are enough days. Each day
       },
     },
     // Optional prices cannot reject an otherwise valid itinerary.
-    sanitizeOptional: minimal ? undefined : (value) => {
+    sanitizeOptional: (value) => {
       if (!Array.isArray(value?.days)) return value;
       return { ...value, days: value.days.map((day: any) => {
         if (!Array.isArray(day?.stops)) return day;
@@ -395,12 +408,12 @@ Use only those places. Cover every named city if there are enough days. Each day
         city: day.city, countryCode: day.countryCode, region: day.region,
         headline: !minimal ? day.headline : undefined,
         stops: day.stops.map((stop: any, j: number) => ({
-          title: stop.title, locationName: (!minimal && stop.locationName) || stop.title,
+          title: stop.title, locationName: ((!minimal || fallback) && stop.locationName) || stop.title,
           lat: stop.lat, lng: stop.lng, city: stop.city ?? day.city, countryCode: stop.countryCode ?? day.countryCode,
           region: stop.region === undefined ? day.region : stop.region,
           timeBlock: stop.timeBlock ?? slots[j], timeLabel: ['10:00 AM', '02:00 PM', '07:00 PM'][j],
           transitNote: 'Check local travel time.',
-          estimatedCostUsd: !minimal && validEstimate(stop.estimatedCostUsd) ? stop.estimatedCostUsd : undefined,
+          estimatedCostUsd: validEstimate(stop.estimatedCostUsd) ? stop.estimatedCostUsd : undefined,
         })),
       })),
     }),
@@ -622,7 +635,7 @@ Use only those places. Cover every named city if there are enough days. Each day
     },
   };
   const raw = await generateContentWithRetry(ai, {
-    ...(diffDays >= 8 ? makeCompact(false) : richRequest),
+    ...(diffDays >= 8 ? { ...makeCompact(false), fallbackProfile: makeCompact(true, true) } : richRequest),
     compactRetry,
   });
 
@@ -645,8 +658,8 @@ Use only those places. Cover every named city if there are enough days. Each day
       id: `day-${idx + 1}`,
       dayNumber: d.dayNumber || idx + 1,
       date: d.date || startDate,
-      city: d.city || destination,
-      countryCode: d.countryCode,
+      city: cityLabelForCountry(d.city, d.countryCode) || destination,
+      countryCode: d.countryCode.trim().toUpperCase(),
       headline: d.headline || `Day ${idx + 1} in ${d.city || destination}`,
       color: DAY_COLORS[idx % DAY_COLORS.length],
       heroImageUrl: '',
@@ -676,8 +689,8 @@ Use only those places. Cover every named city if there are enough days. Each day
             ? s.category
             : 'Activity',
           locationName: s.locationName || destination,
-          city: s.city,
-          countryCode: s.countryCode,
+          city: cityLabelForCountry(s.city, s.countryCode) || d.city,
+          countryCode: s.countryCode.trim().toUpperCase(),
           lat: s.lat,
           lng: s.lng,
           transitNote: s.transitNote || 'Short taxi or walk',

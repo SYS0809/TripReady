@@ -31,7 +31,7 @@ for (const first of letters) {
 // are kept verbatim; country qualifiers narrow ambiguous requests.
 const cityAliases = new Map([
   ['bangalore', 'Bengaluru'], ['bombay', 'Mumbai'], ['saigon', 'Ho Chi Minh City'],
-  ['kl', 'Kuala Lumpur'],
+  ['kl', 'Kuala Lumpur'], ['genting highland', 'Genting Highlands'],
 ]);
 const regionCountries = new Map<string, readonly string[]>([
   ['bali', ['ID']], ['goa', ['IN']], ['rajasthan', ['IN']], ['phuket', ['TH']],
@@ -75,6 +75,15 @@ export function requestedPlaces(input: string) {
   return { cities, countries, regions };
 }
 
+// Providers sometimes append a country to a city label. Strip only a
+// recognized, matching qualifier; a contradictory country is still rejected.
+export function cityLabelForCountry(label: string, countryCode: string): string | null {
+  const parts = label.match(/^(.+?)(?:,\s+([^,]+)|\s+\(([^()]+)\))$/u);
+  const qualifier = parts ? byCountryName.get(placeKey(parts[2] ?? parts[3])) : undefined;
+  if (qualifier && qualifier !== countryCode.trim().toUpperCase()) return null;
+  return cityName(qualifier ? parts![1] : label);
+}
+
 type PlaceLabel = { city: string; countryCode: string; region?: string };
 type ItineraryDay = PlaceLabel & { stops: PlaceLabel[] };
 
@@ -86,9 +95,10 @@ export function matchesRequestedPlaces(
   const seenCountries = new Set<string>();
   for (const day of days) {
     for (const place of [day, ...day.stops]) {
-      const city = placeKey(cityName(place.city));
-      const region = placeKey(place.region || '');
       const code = place.countryCode.trim().toUpperCase();
+      const name = cityLabelForCountry(place.city, code);
+      const city = name ? placeKey(name) : '';
+      const region = placeKey(place.region || '');
       if (!city || byCountryName.has(city) || !recognizedCountryCodes.has(code)) return false;
       if (scope.countries.size && !scope.countries.has(code)) return false;
       const isNamed = scope.cities.has(city);
