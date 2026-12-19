@@ -20,4 +20,4 @@ jobs:
         run: bun run lint
       - name: API type-check
         if: ${{ !cancelled() }}
-        run: bunx --no-install tsc --noEmit -p api/tsconfig.json
+        run: bunx --no-install tsc --noEmit -p api/tsconfig.json --types node
