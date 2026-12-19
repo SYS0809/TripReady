@@ -56,7 +56,7 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
           destination: trip.destination,
           dayNumber: activeDay.dayNumber,
           city: activeDay.city,
-          weather: activeDay.weather,
+          weather: activeDay.weather.forecastAvailable === false ? { condition: "Forecast not checked" } : activeDay.weather,
           outfit: activeDay.outfit,
           existingPacking: trip.packingItems.map((p) => p.name),
           requestPrompt: query,
@@ -127,8 +127,7 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
             </div>
             {activeDay && (
               <p className="text-xs text-[#717171]">
-                {activeDay.weather.condition} ({activeDay.weather.highC}°C,{' '}
-                {activeDay.weather.rainChancePct}% rain) · Current look:{' '}
+                {activeDay.weather.forecastAvailable === false ? "Forecast not checked" : `${activeDay.weather.condition} (${activeDay.weather.highC}°C, ${activeDay.weather.rainChancePct}% rain)`} · Current look:{' '}
                 <span className="text-[#222222] font-medium">
                   {activeDay.outfit.title}
                 </span>

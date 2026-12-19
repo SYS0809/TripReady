@@ -199,7 +199,7 @@ export const ShareableGuideView: React.FC<ShareableGuideViewProps> = ({
                   </h2>
                 </div>
                 <span className="text-xs text-[#717171] font-mono-tabular">
-                  {day.weather.condition} · {day.weather.highC}°/{day.weather.lowC}°C
+                  {day.weather.forecastAvailable === false ? "Forecast not checked" : `${day.weather.condition} · ${day.weather.highC}°/${day.weather.lowC}°C`}
                 </span>
               </div>
 

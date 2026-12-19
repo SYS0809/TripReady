@@ -339,8 +339,7 @@ export const OutfitsPackingView: React.FC<OutfitsPackingViewProps> = ({
                         <div>
                           <p className="text-xs text-[#717171] inline-flex items-center gap-1.5">
                             <WeatherIcon className="w-3.5 h-3.5" />
-                            {day.weather.condition} · {day.weather.highC}°C ·{' '}
-                            {day.weather.rainChancePct}% rain
+                            {day.weather.forecastAvailable === false ? "Forecast not checked" : `${day.weather.condition} · ${day.weather.highC}°C · ${day.weather.rainChancePct}% rain`}
                           </p>
                           <h2 className="font-display text-lg font-bold text-[#222222] mt-0.5">
                             {day.outfit.title}

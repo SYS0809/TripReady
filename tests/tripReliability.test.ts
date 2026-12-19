@@ -260,3 +260,187 @@ test('authentication and rate-limit failures do not repeat on the same provider'
     });
   }
 });
+
+const highlandsBody = { ...body, destination: 'Kuala Lumpur and Genting Highlands, Malaysia' };
+function compactHighlands() {
+  return { days: Array.from({length:10}, (_, i) => ({
+    city: i < 6 ? 'Kuala Lumpur' : 'Genting Highlands', countryCode: 'MY',
+    stops: [0,1,2].map(j => ({ title: `Example attraction ${j+1}`,
+      lat: i < 6 ? 3.16 : 3.42, lng: i < 6 ? 101.71 : 101.79 })),
+  })) };
+}
+function compactReply(data: unknown) {
+  return Response.json({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(data) } }] });
+}
+
+test('10-day Kuala Lumpur and Genting Highlands planner uses a compact schema and expands deterministic fields', async () => {
+  const json = compactHighlands();
+  await withStubbedProviders([compactReply(json)], async urls => {
+    const instrumented = globalThis.fetch;
+    let providerRequest: any;
+    globalThis.fetch = async (input, init) => {
+      providerRequest = JSON.parse(String(init?.body));
+      return instrumented(input, init);
+    };
+    const trip = await generateTripPlan(highlandsBody);
+    assert.equal(urls.length, 1);
+    assert.ok(providerRequest.max_completion_tokens < 7000);
+    assert.doesNotMatch(providerRequest.messages[0].content, /packingItems|bookings|outfit/);
+    assert.deepEqual(trip.days.map((day: {date:string}) => day.date), plan().days.map(day => day.date));
+    assert.deepEqual(trip.days[0].stops.map((stop: {timeBlock:string}) => stop.timeBlock), ['Morning','Afternoon','Evening']);
+    assert.deepEqual(trip.days[9].city, 'Genting Highlands');
+    assert.equal(trip.days[0].weather.forecastAvailable, false);
+    assert.equal(trip.days[0].stops[0].costEstimateAvailable, false);
+  });
+});
+
+test('truncation uses one smaller request on the fallback when enough time remains', async () => {
+  const length = () => Response.json({ choices: [{ finish_reason: 'length' }] });
+  await withStubbedProviders([length(), length(), compactReply(compactHighlands())], async urls => {
+    const instrumented = globalThis.fetch;
+    const caps: number[] = [];
+    const schemas: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const body = JSON.parse(String(init?.body));
+      caps.push(body.max_tokens || body.max_completion_tokens);
+      schemas.push(body.messages[0].content);
+      return instrumented(input, init);
+    };
+    const trip = await generateTripPlan(highlandsBody);
+    assert.equal(trip.days.length, 10);
+    assert.deepEqual(urls.map(url => new URL(url).hostname), ['api.groq.com','api.cloudflare.com','api.cloudflare.com']);
+    assert.ok(caps[2] < caps[1] && schemas[2].length < schemas[1].length);
+  });
+});
+
+test('skips a Cloudflare retry when only the observed 16 seconds remain', async () => {
+  const length = () => Response.json({ choices: [{ finish_reason: 'length' }] });
+  await withStubbedProviders([length(), length()], async urls => {
+    const instrumented = globalThis.fetch;
+    const clock = Date.now;
+    const started = clock();
+    let now = started;
+    Date.now = () => now;
+    globalThis.fetch = async (input, init) => {
+      const response = await instrumented(input, init);
+      now += urls.length === 1 ? 4000 : 32000;
+      return response;
+    };
+    try { await assert.rejects(generateTripPlan(highlandsBody), { statusCode: 502 }); }
+    finally { Date.now = clock; }
+    assert.equal(urls.length, 2);
+  });
+});
+
+test('reports only safe schema, date, and destination diagnostics', async () => {
+  const original = console.warn;
+  const observed: any[] = [];
+  console.warn = line => observed.push(JSON.parse(line));
+  try {
+    const wrongSchema = compactHighlands();
+    const injected = { ...wrongSchema, days: [{ ...wrongSchema.days[0], countryCode: 77, note: 'private test marker' }] };
+    const wrongDate = compactHighlands();
+    const inconsistent = { ...wrongDate, days: [{ ...wrongDate.days[0], date: '2027-03-05' }, ...wrongDate.days.slice(1)] };
+    const wrongPlace = compactHighlands();
+    wrongPlace.days[0].city = 'Langkawi';
+    await withStubbedProviders([compactReply(injected), compactReply(inconsistent), compactReply(wrongPlace)], async () => {
+      await assert.rejects(generateTripPlan(highlandsBody), { statusCode: 502 });
+    });
+    assert.deepEqual(observed.map(x => [x.validationStage,x.field]), [
+      ['schema','$.days[0].countryCode'], ['day_date','$.days[0].date'], ['destination','$.days'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(observed), /private test marker/);
+  } finally { console.warn = original; }
+});
+
+test('compact trip preserves priced and free stops without rejecting missing or invalid estimates', async () => {
+  const fixture = compactHighlands();
+  const setCosts = (day: number, costs: unknown[]) => ({
+    ...fixture.days[day],
+    stops: fixture.days[day].stops.map((s, i) => ({ ...s, estimatedCostUsd: costs[i] })),
+  });
+  const payload = { days: [setCosts(0,[0,12.5,undefined]),setCosts(1,[-5,"25",null]),...fixture.days.slice(2)] };
+  await withStubbedProviders([compactReply(payload)], async urls => {
+    const trip = await generateTripPlan(highlandsBody);
+    const results = trip.days.slice(0,2).flatMap((day: {stops: Array<{estimatedCostUsd:number;costEstimateAvailable:boolean}>}) =>
+      day.stops.map(stop => [stop.estimatedCostUsd,stop.costEstimateAvailable]));
+    assert.deepEqual(results, [[0,true],[12.5,true],[0,false],[0,false],[0,false],[0,false]]);
+    assert.equal(urls.length, 1);
+  });
+});
+
+test('the minimal retry still omits estimates', async () => {
+  const incomplete = () => Response.json({ choices: [{finish_reason:'length'}] });
+  const payload = compactHighlands();
+  const priced = {...payload.days[0].stops[0],estimatedCostUsd:25};
+  payload.days[0].stops[0] = priced;
+  await withStubbedProviders([incomplete(),incomplete(),compactReply(payload)], async urls => {
+    const trip = await generateTripPlan(highlandsBody);
+    assert.equal(trip.days[0].stops[0].costEstimateAvailable,false);
+    assert.equal(urls.length,3);
+  });
+});
+
+test('regular compact generation asks for one nullable cost per stop and logs coverage only', async () => {
+  const fixture = compactHighlands();
+  const first = fixture.days[0];
+  const priced = { ...first.stops[0], estimatedCostUsd: 23.48 };
+  const free = { ...first.stops[1], estimatedCostUsd: 0 };
+  const missing = { ...first.stops[2], estimatedCostUsd: null };
+  const payload = { days: [{ ...first, stops: [priced, free, missing] }, ...fixture.days.slice(1)] };
+  const originalInfo = console.info;
+  const events: any[] = [];
+  console.info = line => events.push(JSON.parse(line));
+  try {
+    await withStubbedProviders([compactReply(payload)], async urls => {
+      const instrumented = globalThis.fetch;
+      let request: any;
+      globalThis.fetch = async (input, init) => {
+        request = JSON.parse(String(init?.body));
+        return instrumented(input, init);
+      };
+      const trip = await generateTripPlan({ ...highlandsBody, travelers: ['Adult A','Adult B'] });
+      assert.equal(urls.length, 1);
+      assert.equal(request.max_completion_tokens, 5300);
+      assert.match(request.messages[0].content, /"required":\["title","lat","lng","estimatedCostUsd"\]/);
+      assert.match(request.messages[1].content, /2 travelers/);
+      assert.equal(trip.days[0].stops[0].estimatedCostUsd, 23.48);
+      assert.equal(trip.days[0].stops[1].costEstimateAvailable, true);
+      assert.equal(trip.days[0].stops[2].costEstimateAvailable, false);
+    });
+    assert.deepEqual(events.map(({costEstimateStops,freeStops,costUnknownStops,totalStops}) =>
+      ({costEstimateStops,freeStops,costUnknownStops,totalStops})),
+      [{costEstimateStops:2,freeStops:1,costUnknownStops:28,totalStops:30}]);
+    assert.doesNotMatch(JSON.stringify(events), /23\.48|Adult A/);
+  } finally { console.info = originalInfo; }
+});
+
+test('combined long-trip generation preserves place lookup fields and PR11 prices', async () => {
+  const fixture = compactHighlands();
+  const first = fixture.days[0];
+  const priced = { ...first.stops[0], locationName: 'Petronas Towers', estimatedCostUsd: 18.5 };
+  const supplied = { days: [{ ...first, stops: [priced, ...first.stops.slice(1)] }, ...fixture.days.slice(1)] };
+  await withStubbedProviders([compactReply(supplied)], async urls => {
+    const trip = await generateTripPlan(highlandsBody);
+    assert.equal(urls.length, 1);
+    assert.equal(trip.days.length, 10);
+    assert.equal(trip.days[0].countryCode, 'MY');
+    assert.equal(trip.days[0].stops[0].countryCode, 'MY');
+    assert.equal(trip.days[0].stops[0].locationName, 'Petronas Towers');
+    assert.equal(trip.days[0].stops[0].city, 'Kuala Lumpur');
+    assert.equal(trip.days[0].stops[0].estimatedCostUsd, 18.5);
+    assert.equal(trip.days[0].stops[0].costEstimateAvailable, true);
+  });
+});
+
+test('compact regional plans inherit the day region for stops but reject an out-of-country day', async () => {
+  const u = compactHighlands();
+  const days = u.days.map(d => ({ ...d, city: 'Ubud', countryCode: 'ID', region: 'Bali' }));
+  const outside = [{...days[0], city:'Bangkok',countryCode:'TH'}, ...days.slice(1)];
+  await withStubbedProviders([compactReply({days: outside}), compactReply({days})], async urls => {
+    const trip = await generateTripPlan({...highlandsBody, destination:'Bali'});
+    assert.equal(urls.length, 2);
+    assert.equal(trip.days[0].city, 'Ubud');
+    assert.equal(trip.days[0].stops[0].countryCode, 'ID');
+  });
+});
