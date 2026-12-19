@@ -20,7 +20,6 @@ export default async function handler(req: any, res: any) {
     const trip = await generateTripPlan(parseBody(req.body));
     return res.status(200).json({ trip });
   } catch (err) {
-    console.error('Vercel /api/ai/generate-trip error:', err);
     const { statusCode, message } = normalizeAiHttpError(err, 'itinerary');
     return res.status(statusCode).json({ error: message });
   }

@@ -20,7 +20,6 @@ export default async function handler(req: any, res: any) {
     const suggestions = await generateStylistSuggestions(parseBody(req.body));
     return res.status(200).json({ suggestions });
   } catch (err) {
-    console.error('Vercel /api/ai/stylist error:', err);
     const { statusCode, message } = normalizeAiHttpError(err, 'stylist');
     return res.status(statusCode).json({ error: message });
   }

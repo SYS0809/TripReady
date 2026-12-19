@@ -12,13 +12,13 @@ function plan(lat = 0, lng = 37) {
     bookings: [], documents: [], expenses: [],
     days: Array.from({ length: 10 }, (_, i) => ({
       dayNumber: i + 1, date: `2027-02-${String(i + 1).padStart(2, '0')}`,
-      city: 'Nanyuki', headline: 'Explore',
+      city: 'Nanyuki', countryCode: 'KE', headline: 'Explore',
       weather: { condition: 'Clear', highC: 20, lowC: 10, rainChancePct: 0, humidityPct: 40, summary: 'Clear' },
       outfit: { title: 'Layers', vibe: 'Casual', top: 'Shirt', bottom: 'Trousers', footwear: 'Shoes',
         outerwear: 'Jacket', accessory: 'Hat', dressCodeRule: 'None' },
       stops: ['Morning', 'Afternoon', 'Evening'].map(timeBlock => ({
         timeBlock, timeLabel: '10:00', title: 'Explore Nanyuki', category: 'Activity',
-        locationName: 'Nanyuki', lat, lng, transitNote: 'Walk', estimatedCostUsd: 5,
+        locationName: 'Nanyuki', city: 'Nanyuki', countryCode: 'KE', lat, lng, transitNote: 'Walk', estimatedCostUsd: 5,
       })),
     })),
   };
@@ -76,10 +76,10 @@ test('tries Cloudflare when the primary returns an impossible location', async (
   });
 });
 
-test('rejects the itinerary if both providers return out-of-range coordinates', async () => {
-  await withStubbedProviders([reply(plan(91, 37)), reply(plan(0, 181))], async urls => {
+test('rejects the itinerary if both providers and the retry return out-of-range coordinates', async () => {
+  await withStubbedProviders([reply(plan(91, 37)), reply(plan(0, 181)), reply(plan(0, 181))], async urls => {
     await assert.rejects(generateTripPlan(body), { statusCode: 502 });
-    assert.equal(urls.length, 2);
+    assert.equal(urls.length, 3);
   });
 });
 
@@ -178,4 +178,85 @@ test('repeated stylist requests return two suggestions; a wrong-day outfit falls
     assert.deepEqual(urls.map(url => new URL(url).hostname),
       ['api.groq.com', 'api.cloudflare.com', 'api.groq.com']);
   });
+});
+
+function itineraryFor(labels: Array<[string, string]>) {
+  const data = plan();
+  data.days = labels.map(([city, countryCode], i) => {
+    const day = data.days[i];
+    return { ...day, city, countryCode, stops: day.stops.map(stop => ({ ...stop, city, countryCode })) };
+  });
+  return data;
+}
+const kl = ['Kuala Lumpur', 'MY'] as [string, string];
+const genting = ['Genting Highlands', 'MY'] as [string, string];
+const langkawi = ['Langkawi', 'MY'] as [string, string];
+const phuket = ['Phuket', 'TH'] as [string, string];
+const malaysiaTrip = { ...body, destination: 'Kuala Lumpur and Genting Highlands', endDate: '2027-02-02' };
+
+test('rejects an unrelated day city and requires named cities when enough days were requested', async () => {
+  await withStubbedProviders([
+    reply(itineraryFor([kl, langkawi])), reply(itineraryFor([kl, kl])),
+    reply(itineraryFor([kl, genting])),
+  ], async urls => {
+    const trip = await generateTripPlan(malaysiaTrip);
+    assert.deepEqual(trip.days.map((day: { city: string }) => day.city), [kl[0], genting[0]]);
+    assert.deepEqual(urls.map(url => new URL(url).hostname),
+      ['api.groq.com', 'api.cloudflare.com', 'api.cloudflare.com']);
+  });
+});
+
+test('rejects an out-of-scope stop and reports a specific destination error when exhausted', async () => {
+  const invalid = itineraryFor([kl, genting]);
+  invalid.days[0].stops[0].city = 'Langkawi';
+  await withStubbedProviders([reply(invalid), reply(invalid), reply(invalid)], async urls => {
+    await assert.rejects(generateTripPlan(malaysiaTrip), (error: unknown) => {
+      const result = normalizeAiHttpError(error, 'itinerary');
+      assert.equal(result.statusCode, 502);
+      assert.match(result.message, /matching your requested destinations/);
+      return true;
+    });
+    assert.equal(urls.length, 3);
+  });
+});
+
+test('country-level plans can include multiple cities but not another country', async () => {
+  await withStubbedProviders([reply(itineraryFor([kl, phuket])), reply(itineraryFor([kl, langkawi]))], async urls => {
+    const trip = await generateTripPlan({ ...malaysiaTrip, destination: 'Malaysia' });
+    assert.deepEqual(trip.days.map((day: { city: string }) => day.city), [kl[0], langkawi[0]]);
+    assert.equal(urls.length, 2);
+  });
+});
+
+test('supports city and country qualifiers and preserves same-day trips', async () => {
+  await withStubbedProviders([reply(itineraryFor([kl]))], async urls => {
+    const trip = await generateTripPlan({
+      ...malaysiaTrip, destination: 'Kuala Lumpur (Malaysia)', endDate: startDate,
+    });
+    assert.equal(trip.days.length, 1);
+    assert.equal(trip.days[0].date, startDate);
+    assert.equal(urls.length, 1);
+  });
+});
+
+test('malformed, truncated and schema-invalid replies retry once after fallback', async () => {
+  const truncated = () => Response.json({ choices: [{ finish_reason: 'length' }] });
+  const malformed = () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{bad JSON' } }] });
+  const badSchema = () => reply({ ...plan(), days: [] });
+  for (const firstCloudflare of [truncated, malformed, badSchema]) {
+    await withStubbedProviders([malformed(), firstCloudflare(), reply(plan())], async urls => {
+      assert.equal((await generateTripPlan(body)).days.length, 10);
+      assert.deepEqual(urls.map(url => new URL(url).hostname),
+        ['api.groq.com', 'api.cloudflare.com', 'api.cloudflare.com']);
+    });
+  }
+});
+
+test('authentication and rate-limit failures do not repeat on the same provider', async () => {
+  for (const status of [401, 403, 429]) {
+    await withStubbedProviders([transient(status, '0'), transient(status, '0')], async urls => {
+      await assert.rejects(generateTripPlan(body));
+      assert.deepEqual(urls.map(url => new URL(url).hostname), ['api.groq.com', 'api.cloudflare.com']);
+    });
+  }
 });
