@@ -1,3 +1,4 @@
+import process from 'node:process';
 
 const DAY_COLORS = ['#FF385C', '#008A05', '#0071C2', '#D97706', '#7C3AED', '#0F766E'];
 const HERO_IMAGES = [
@@ -29,11 +30,23 @@ export function getMapsConfig() {
 const Type = { OBJECT: 'object', ARRAY: 'array', STRING: 'string', INTEGER: 'integer', NUMBER: 'number' } as const;
 
 function getAIClient() {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey || (process.env.AI_PROVIDER && process.env.AI_PROVIDER !== 'groq')) {
-    throw new AiHttpError(503, 'AI planning is not configured. Please try again later.');
-  }
-  return { apiKey, model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b' };
+  const primary = process.env.AI_PROVIDER || 'groq';
+  if (!['groq', 'cloudflare'].includes(primary)) throw new AiHttpError(503, 'AI planning is not configured.');
+  const groq = process.env.GROQ_API_KEY ? {
+    provider: 'groq', apiKey: process.env.GROQ_API_KEY,
+    model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+    url: 'https://api.groq.com/openai/v1/chat/completions'
+  } : undefined;
+  const cf = process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID ? {
+    provider: 'cloudflare', apiKey: process.env.CLOUDFLARE_API_TOKEN,
+    model: process.env.CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b',
+    url: 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(process.env.CLOUDFLARE_ACCOUNT_ID) + '/ai/v1/chat/completions'
+  } : undefined;
+  const providers = [primary === 'groq' ? groq : cf,
+    primary === 'groq' && process.env.AI_FALLBACK_PROVIDER === 'cloudflare' ? cf : undefined]
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  if (!providers.length) throw new AiHttpError(503, 'AI planning is not configured. Please try again later.');
+  return providers;
 }
 
 function matchesSchema(value: any, schema: any): boolean {
@@ -52,40 +65,49 @@ function matchesSchema(value: any, schema: any): boolean {
 }
 
 class ProviderError extends Error {
-  constructor(public status: number) { super('Groq request failed (' + status + ')'); }
+  constructor(public status: number) { super('AI provider request failed (' + status + ')'); }
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 async function generateContentWithRetry(
-  ai: ReturnType<typeof getAIClient>,
-  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean }
+  providers: ReturnType<typeof getAIClient>,
+  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean; maxTokens: number }
 ) {
   const schema = request.config.responseSchema;
-  // JSON object mode also supports the stylist's array via an envelope.
   const wrapped = schema.type === 'array';
   const outputSchema = wrapped
     ? { type: 'object', properties: { items: schema }, required: ['items'] }
     : schema;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const feature = wrapped ? 'stylist' : 'itinerary';
+  const started = Date.now();
+  let lastError: unknown;
+  let fallbackReason = providers[0]?.provider !== (process.env.AI_PROVIDER || 'groq') ? 'primary_not_configured' : undefined;
+  for (const ai of providers) {
+    const attemptStarted = Date.now();
+    const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
+    let usage: any;
     try {
-      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      const remaining = 52000 - (Date.now() - started);
+      if (remaining <= 0) throw new AiHttpError(504, 'AI planning timed out.');
+      const response = await fetch(ai.url, {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + ai.apiKey, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(Math.min(remaining, providers.length > 1 && !fallbackUsed ? 25000 : 45000)),
         body: JSON.stringify({
           model: ai.model,
           messages: [
             { role: 'system', content: request.config.systemInstruction +
-              '\nReturn only a JSON object matching this schema: ' + JSON.stringify(outputSchema) },
+              '\nReturn only a JSON object matching this schema: ' + JSON.stringify(outputSchema) +
+              '\nKeep descriptions concise; avoid redundant prose.' },
             { role: 'user', content: request.contents }
           ],
           response_format: { type: 'json_object' },
-          max_completion_tokens: 8192,
+          ...(ai.provider === 'groq' ? { max_completion_tokens: request.maxTokens } : { max_tokens: request.maxTokens }),
+          ...(ai.provider === 'groq' && ai.model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
         }),
       });
       if (!response.ok) throw new ProviderError(response.status);
       const result = await response.json();
+      usage = result.usage;
       const choice = result.choices?.[0];
       if (choice?.finish_reason !== 'stop') throw new AiHttpError(502, 'AI returned an incomplete response.');
       const envelope = JSON.parse(choice.message.content);
@@ -93,15 +115,23 @@ async function generateContentWithRetry(
       if (!matchesSchema(parsed, schema) || (request.isValidJson && !request.isValidJson(parsed))) {
         throw new AiHttpError(502, 'AI returned an incomplete response.');
       }
+      console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
+        feature, fallbackUsed, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: request.maxTokens, durationMs: Date.now() - attemptStarted,
+        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
       return parsed;
     } catch (error) {
-      const transient = error instanceof ProviderError && [500, 502, 503, 504].includes(error.status);
-      console.warn('Groq generation failed', { model: ai.model, attempt, status: error instanceof ProviderError ? error.status : undefined });
-      if (!transient || attempt === 2) throw error;
-      await sleep(750);
+      lastError = error;
+      const failureReason = error instanceof ProviderError ? `http_${error.status}` : error instanceof SyntaxError ? 'invalid_json' : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : error instanceof AiHttpError ? 'invalid_or_incomplete_response' : 'network_or_unknown';
+      if (!fallbackUsed) fallbackReason = failureReason;
+      console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
+        feature, fallbackUsed, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: request.maxTokens, durationMs: Date.now() - attemptStarted,
+        status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
+        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
+      // Do not retry the same provider or send invalid client requests to another provider.
+      if (error instanceof ProviderError && ![401, 402, 403, 404, 429, 500, 502, 503, 504].includes(error.status)) throw error;
     }
   }
-  throw new AiHttpError(503, 'AI planning is temporarily unavailable.');
+  throw lastError || new AiHttpError(503, 'AI planning is temporarily unavailable.');
 }
 
 // Retain the old export name temporarily for existing route imports.
@@ -153,14 +183,16 @@ Style vibe: ${styleVibe || 'Editorial cultural & culinary exploration'}.
 Total group budget cap: ${Number(budgetCapUsd) || 2800} USD.
 Requirements:
 - Every itinerary stop MUST have accurate real-world latitude and longitude coordinates (lat, lng) in ${destination.trim()}.
-- Include Morning, Afternoon, and Evening stops for each day with realistic transit notes and estimated USD costs.
+- Include exactly three stops per day: Morning, Afternoon, Evening. Use short transit notes and estimated USD costs.
 - Pair each day with a weather forecast and a weather-aware outfit (top, bottom, footwear, outerwear, accessory) plus specific local cultural/venue dress-code rules.
-- Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.`;
+- Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.
+- Use short phrases, not paragraphs; 6–10 packing items, 3–4 sample bookings, 3–5 documents and 5–7 budget entries. Do not omit required fields.`;
 
   const raw = await generateContentWithRetry(ai, {
     contents: prompt,
+    maxTokens: Math.min(6000, 1800 + diffDays * 600),
     isValidJson: (parsed) =>
-      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length > 0),
+      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length === diffDays),
     config: {
       systemInstruction:
         'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
@@ -556,6 +588,7 @@ Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/botto
 
   const items = await generateContentWithRetry(ai, {
     contents: prompt,
+    maxTokens: 1536,
     isValidJson: (parsed) =>
       Array.isArray(parsed) &&
       parsed.length > 0 &&
