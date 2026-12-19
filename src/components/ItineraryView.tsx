@@ -168,7 +168,7 @@ export const ItineraryView: React.FC<ItineraryViewProps> = ({
                       <span aria-hidden="true">·</span>
                       <span className="inline-flex items-center gap-1">
                         <WeatherIcon className="w-3.5 h-3.5" />
-                        {day.weather.highC}°/{day.weather.lowC}°C · {day.weather.rainChancePct}% rain
+                        {day.weather.forecastAvailable === false ? "Forecast not checked" : `${day.weather.highC}°/${day.weather.lowC}°C · ${day.weather.rainChancePct}% rain`}
                       </span>
                     </div>
                     <h2 className="font-display text-base sm:text-lg font-bold text-[#222222] mt-0.5 truncate">
@@ -261,9 +261,9 @@ export const ItineraryView: React.FC<ItineraryViewProps> = ({
 
                             <div className="text-right shrink-0">
                               <p className="font-mono-tabular text-sm font-semibold text-[#222222]">
-                                {formatMoney(stop.estimatedCostUsd, displayCurrency)}
+                                {stop.costEstimateAvailable === false ? "Cost not estimated" : formatMoney(stop.estimatedCostUsd, displayCurrency)}
                               </p>
-                              <p className="text-[11px] text-[#717171]">est. group</p>
+                              {stop.costEstimateAvailable !== false && <p className="text-[11px] text-[#717171]">est. group</p>}
                             </div>
                           </div>
 

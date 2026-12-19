@@ -378,7 +378,7 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
             </p>
           </div>
           <span className="font-mono-tabular text-xs font-semibold text-[#222222] shrink-0">
-            ${selectedStop.stop.estimatedCostUsd}
+            {selectedStop.stop.costEstimateAvailable === false ? "Cost not estimated" : `$${selectedStop.stop.estimatedCostUsd}`}
           </span>
         </div>
       )}

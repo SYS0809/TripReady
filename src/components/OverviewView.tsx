@@ -294,7 +294,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       <span>{day.city}</span>
                       <span className="inline-flex items-center gap-1 font-mono-tabular">
                         <WeatherIcon className="w-3.5 h-3.5" />
-                        {day.weather.highC}°C
+                        {day.weather.forecastAvailable === false ? "Forecast not checked" : `${day.weather.highC}°C`}
                       </span>
                     </div>
                     <h3 className="font-display text-sm font-bold text-[#222222] mt-1 leading-snug">

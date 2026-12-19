@@ -45,18 +45,30 @@ function getAIClient() {
   return providers;
 }
 
-function matchesSchema(value: any, schema: any): boolean {
+function schemaIssue(value: any, schema: any, path = '$'): string | undefined {
   switch (schema.type) {
     case 'object':
-      return value !== null && typeof value === 'object' && !Array.isArray(value) &&
-        (schema.required || []).every((key: string) => Object.prototype.hasOwnProperty.call(value, key)) &&
-        Object.entries(schema.properties || {}).every(([key, child]) =>
-          !Object.prototype.hasOwnProperty.call(value, key) || matchesSchema(value[key], child));
-    case 'array': return Array.isArray(value) && value.every(item => matchesSchema(item, schema.items));
-    case 'integer': return Number.isInteger(value);
-    case 'number': return typeof value === 'number' && Number.isFinite(value);
-    case 'string': return typeof value === 'string';
-    default: return false;
+      if (value === null || typeof value !== 'object' || Array.isArray(value)) return path;
+      for (const key of (schema.required || []) as string[]) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) return `${path}.${key}`;
+      }
+      for (const [key, child] of Object.entries(schema.properties || {})) {
+        if (!Object.prototype.hasOwnProperty.call(value, key)) continue;
+        const issue = schemaIssue(value[key], child, `${path}.${key}`);
+        if (issue) return issue;
+      }
+      return;
+    case 'array':
+      if (!Array.isArray(value)) return path;
+      for (let i = 0; i < value.length; i++) {
+        const issue = schemaIssue(value[i], schema.items, `${path}[${i}]`);
+        if (issue) return issue;
+      }
+      return;
+    case 'integer': return Number.isInteger(value) ? undefined : path;
+    case 'number': return typeof value === 'number' && Number.isFinite(value) ? undefined : path;
+    case 'string': return typeof value === 'string' ? undefined : path;
+    default: return path;
   }
 }
 
@@ -81,6 +93,14 @@ function retryDelay(error: ProviderError): number | null {
   return Number.isFinite(delay) && delay <= MAX_RETRY_DELAY_MS ? delay : null;
 }
 
+class ResponseValidationError extends AiHttpError {
+  constructor(
+    public readonly stage: 'finish_reason' | 'json_parse' | 'schema' | 'day_count' | 'day_date' |
+      'stop_count' | 'stop_slot' | 'stop_coordinates' | 'stylist_shape',
+    public readonly field: string,
+  ) { super(502, 'AI returned an incomplete response.'); }
+}
+
 class DestinationMismatchError extends AiHttpError {
   constructor() { super(502, 'Destination mismatch'); }
 }
@@ -89,16 +109,19 @@ function tokenCount(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-async function generateContentWithRetry(
-  providers: ReturnType<typeof getAIClient>,
-  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean; maxTokens: number }
-) {
-  const schema = request.config.responseSchema;
-  const wrapped = schema.type === 'array';
-  const outputSchema = wrapped
-    ? { type: 'object', properties: { items: schema }, required: ['items'] }
-    : schema;
-  const feature = wrapped ? 'stylist' : 'itinerary';
+type GenerationRequest = {
+  contents: string;
+  config: Record<string, any>;
+  isValidJson?: (parsed: any) => boolean;
+  normalize?: (parsed: any) => any;
+  maxTokens: number;
+  profile?: 'compact' | 'minimal';
+  compactRetry?: GenerationRequest;
+  minRetryMs?: number;
+};
+
+async function generateContentWithRetry(providers: ReturnType<typeof getAIClient>, baseRequest: GenerationRequest) {
+  const feature = baseRequest.config.responseSchema.type === 'array' ? 'stylist' : 'itinerary';
   const started = Date.now();
   let lastError: unknown;
   let fallbackReason = providers[0]?.provider !== (process.env.AI_PROVIDER || 'groq') ? 'primary_not_configured' : undefined;
@@ -106,11 +129,17 @@ async function generateContentWithRetry(
   const attempts = [...providers];
   for (const [index, ai] of attempts.entries()) {
     const retry = index >= providers.length;
+    const request = retry ? baseRequest.compactRetry ?? baseRequest : baseRequest;
+    const schema = request.config.responseSchema;
+    const wrapped = schema.type === 'array';
+    const outputSchema = wrapped
+      ? { type: 'object', properties: { items: schema }, required: ['items'] }
+      : schema;
     const attemptStarted = Date.now();
     const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
     let usage: any;
     let finishReason: string | undefined;
-    const maxTokens = ai.provider === 'cloudflare' ? Math.min(8192, Math.max(request.maxTokens, wrapped ? 3072 : request.maxTokens + 1500)) : request.maxTokens;
+    const maxTokens = ai.provider === 'cloudflare' ? Math.min(8192, Math.max(request.maxTokens, wrapped ? 3072 : request.maxTokens + (request.profile ? 900 : 1500))) : request.maxTokens;
     try {
       const remaining = GENERATION_BUDGET_MS - (Date.now() - started);
       if (remaining <= 0) throw new AiHttpError(504, 'AI planning timed out.');
@@ -141,25 +170,33 @@ async function generateContentWithRetry(
       usage = result.usage;
       const choice = result.choices?.[0];
       finishReason = ['stop', 'length', 'content_filter', 'tool_calls'].includes(choice?.finish_reason) ? choice.finish_reason : 'unknown';
-      if (choice?.finish_reason !== 'stop') throw new AiHttpError(502, 'AI returned an incomplete response.');
-      const envelope = JSON.parse(choice.message.content);
-      const parsed = wrapped ? envelope?.items : envelope;
-      if (!matchesSchema(parsed, schema) || (request.isValidJson && !request.isValidJson(parsed))) {
-        throw new AiHttpError(502, 'AI returned an incomplete response.');
+      if (choice?.finish_reason !== 'stop') throw new ResponseValidationError('finish_reason', '$');
+      let envelope: any;
+      try { envelope = JSON.parse(choice.message.content); }
+      catch { throw new ResponseValidationError('json_parse', '$'); }
+      const value = wrapped ? envelope?.items : envelope;
+      const issue = schemaIssue(value, schema, wrapped ? '$.items' : '$');
+      if (issue) throw new ResponseValidationError('schema', issue);
+      const parsed = request.normalize ? request.normalize(value) : value;
+      if (request.isValidJson && !request.isValidJson(parsed)) {
+        throw new ResponseValidationError('stylist_shape', '$.items');
       }
       console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
-        feature, attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
+        feature, generationProfile: request.profile || 'full', attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens) }));
       return parsed;
     } catch (error) {
       lastError = error;
-      const failureReason = error instanceof ProviderError ? `http_${error.status}` : error instanceof DestinationMismatchError ? 'destination_mismatch' : error instanceof SyntaxError ? 'invalid_json' : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : error instanceof AiHttpError ? 'invalid_or_incomplete_response' : 'network_or_unknown';
+      const failureReason = error instanceof ProviderError ? `http_${error.status}` : error instanceof DestinationMismatchError ? 'destination_mismatch' : error instanceof ResponseValidationError && error.stage === 'json_parse' ? 'invalid_json' : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : error instanceof AiHttpError ? 'invalid_or_incomplete_response' : 'network_or_unknown';
       if (!fallbackUsed) fallbackReason = failureReason;
       console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
-        feature, attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, providerErrorCode: error instanceof ProviderError ? error.code : undefined, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
+        feature, generationProfile: request.profile || 'full', attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, providerErrorCode: error instanceof ProviderError ? error.code : undefined, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
+        validationStage: error instanceof ResponseValidationError ? error.stage : error instanceof DestinationMismatchError ? 'destination' : undefined,
+        field: error instanceof ResponseValidationError ? error.field : error instanceof DestinationMismatchError ? '$.days' : undefined,
+        remainingMs: Math.max(0, GENERATION_BUDGET_MS - (Date.now() - started)),
         inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens) }));
-      const formatError = error instanceof SyntaxError ||
+      const formatError = error instanceof ResponseValidationError ||
         (error instanceof AiHttpError && error.statusCode === 502);
       const recoverableProviderFormatError = error instanceof ProviderError && error.status === 400 &&
         ['json_validate_failed', 'invalid_json', 'length'].includes(error.code);
@@ -174,7 +211,7 @@ async function generateContentWithRetry(
       if (!retry && index === providers.length - 1) {
         const delay = formatError || recoverableProviderFormatError ? 0 :
           error instanceof ProviderError ? retryDelay(error) : null;
-        if (delay !== null && GENERATION_BUDGET_MS - (Date.now() - started) >= delay + MIN_RETRY_WINDOW_MS) {
+        if (delay !== null && GENERATION_BUDGET_MS - (Date.now() - started) >= delay + (baseRequest.compactRetry?.minRetryMs ?? MIN_RETRY_WINDOW_MS)) {
           retryReason = recoverableProviderFormatError ? error.code : failureReason;
           if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
           attempts.push(ai);
@@ -271,20 +308,72 @@ Requirements:
 - Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.
 - Use short phrases, not paragraphs; 6–10 packing items, 3–4 sample bookings, 3–5 documents and 5–7 budget entries. Do not omit required fields.`;
 
-  const raw = await generateContentWithRetry(ai, {
+  const dateFor = (i: number) => new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10);
+  const slots = ['Morning', 'Afternoon', 'Evening'];
+  const validatePlan = (parsed: any) => {
+    if (parsed.days.length !== diffDays) throw new ResponseValidationError('day_count', '$.days');
+    for (const [i, day] of parsed.days.entries()) {
+      const path = `$.days[${i}]`;
+      if (day.dayNumber !== i + 1 || day.date !== dateFor(i)) throw new ResponseValidationError('day_date', path + '.date');
+      if (day.stops.length !== 3) throw new ResponseValidationError('stop_count', path + '.stops');
+      const badStop = day.stops.findIndex((stop: any) => !hasValidStopCoordinates(stop));
+      if (badStop >= 0) throw new ResponseValidationError('stop_coordinates', `${path}.stops[${badStop}]`);
+      if (!slots.every(block => day.stops.some((stop: any) => stop.timeBlock === block))) {
+        throw new ResponseValidationError('stop_slot', path + '.stops');
+      }
+    }
+    if (!matchesRequestedPlaces(scope, parsed.days)) throw new DestinationMismatchError();
+    return true;
+  };
+
+  const makeCompact = (minimal: boolean): GenerationRequest => ({
+    profile: minimal ? 'minimal' : 'compact',
+    minRetryMs: diffDays >= 8 ? 24_000 : 16_000,
+    maxTokens: Math.min(minimal ? 4500 : 5400, (minimal ? 1450 : 1650) + diffDays * (minimal ? 275 : 365)),
+    contents: `Plan exactly ${diffDays} consecutive days for ${destination.trim()} from ${startDate} to ${endDate}.
+Travel style: ${String(styleVibe || "Leisure sightseeing").slice(0, 140)}.
+Named cities: ${cityScope || 'none'}; country codes: ${countryScope || 'use the requested cities’ countries'}.
+Use only those places. Cover every named city if there are enough days. Each day needs exactly three actual attractions in morning, afternoon, evening order. Use short names and finite latitude and longitude. Supply city and countryCode on days; on a stop give city/countryCode only if different from the day. Do not add dates, time labels, bookings, weather forecasts, or commentary. ${minimal ? 'Return only the required keys.' : 'Use at most a short phrase per optional field.'}`,
+    config: {
+      systemInstruction: 'Return a small valid JSON itinerary. Never add cities outside the requested scope.',
+      responseSchema: {
+        type: Type.OBJECT, required: ['days'], properties: {
+          days: { type: Type.ARRAY, items: {
+            type: Type.OBJECT, required: ['city', 'countryCode', 'stops'], properties: {
+              city: { type: Type.STRING }, countryCode: { type: Type.STRING },
+              ...(!minimal ? { headline: { type: Type.STRING } } : {}),
+              stops: { type: Type.ARRAY, items: {
+                type: Type.OBJECT, required: ['title', 'lat', 'lng'], properties: {
+                  title: { type: Type.STRING }, lat: { type: Type.NUMBER }, lng: { type: Type.NUMBER },
+                  city: { type: Type.STRING }, countryCode: { type: Type.STRING },
+                  ...(!minimal ? { locationName: { type: Type.STRING } } : {}),
+                },
+              } },
+            },
+          } },
+        },
+      },
+    },
+    normalize: (value) => ({
+      compact: true,
+      days: value.days.map((day: any, i: number) => ({
+        dayNumber: day.dayNumber ?? i + 1, date: day.date ?? dateFor(i),
+        city: day.city, countryCode: day.countryCode, headline: !minimal ? day.headline : undefined,
+        stops: day.stops.map((stop: any, j: number) => ({
+          title: stop.title, locationName: (!minimal && stop.locationName) || stop.title,
+          lat: stop.lat, lng: stop.lng, city: stop.city ?? day.city, countryCode: stop.countryCode ?? day.countryCode,
+          timeBlock: stop.timeBlock ?? slots[j], timeLabel: ['10:00 AM', '02:00 PM', '07:00 PM'][j],
+          transitNote: 'Check local travel time.', estimatedCostUsd: 0,
+        })),
+      })),
+    }),
+    isValidJson: validatePlan,
+  });
+  const compactRetry = makeCompact(true);
+  const richRequest: GenerationRequest = {
     contents: prompt,
     maxTokens: Math.min(7000, 1800 + diffDays * 600),
-    isValidJson: (parsed) => {
-      const validStructure = Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length === diffDays &&
-        parsed.days.every((d: any, i: number) =>
-          d.dayNumber === i + 1 &&
-          d.date === new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10) &&
-          Array.isArray(d.stops) && d.stops.length === 3 && d.stops.every(hasValidStopCoordinates) &&
-          ['Morning', 'Afternoon', 'Evening'].every(block => d.stops.some((stop: any) => stop.timeBlock === block))));
-      if (!validStructure) return false;
-      if (!matchesRequestedPlaces(scope, parsed.days)) throw new DestinationMismatchError();
-      return true;
-    },
+    isValidJson: validatePlan,
     config: {
       systemInstruction:
         'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
@@ -492,6 +581,10 @@ Requirements:
         },
       },
     },
+  };
+  const raw = await generateContentWithRetry(ai, {
+    ...(diffDays >= 8 ? makeCompact(false) : richRequest),
+    compactRetry,
   });
 
   const slugBase = destination
@@ -514,10 +607,13 @@ Requirements:
       dayNumber: d.dayNumber || idx + 1,
       date: d.date || startDate,
       city: d.city || destination,
-      headline: d.headline || `Day ${idx + 1} in ${destination}`,
+      headline: d.headline || `Day ${idx + 1} in ${d.city || destination}`,
       color: DAY_COLORS[idx % DAY_COLORS.length],
       heroImageUrl: '',
-      weather: {
+      weather: raw.compact ? {
+        forecastAvailable: false, condition: 'Forecast not checked', highC: 0, lowC: 0,
+        rainChancePct: 0, humidityPct: 0, summary: 'Check a local forecast before departure.',
+      } : {
         condition: d.weather?.condition || 'Partly Cloudy',
         highC: Number(d.weather?.highC) || 26,
         lowC: Number(d.weather?.lowC) || 19,
@@ -543,13 +639,14 @@ Requirements:
           lat: s.lat,
           lng: s.lng,
           transitNote: s.transitNote || 'Short taxi or walk',
-          estimatedCostUsd: Number(s.estimatedCostUsd) || 35,
+          estimatedCostUsd: raw.compact ? 0 : Number(s.estimatedCostUsd) || 35,
+          ...(raw.compact ? { costEstimateAvailable: false } : {}),
           notes: s.notes || '',
         })
       ),
       outfit: {
         id: `outfit-day-${idx + 1}`,
-        title: d.outfit?.title || `Day ${idx + 1} Curated Look`,
+        title: d.outfit?.title || `Day ${idx + 1} ${raw.compact ? "Starter Outfit" : "Curated Look"}`,
         vibe: d.outfit?.vibe || styleVibe || 'Smart Casual',
         top: d.outfit?.top || 'Breathable linen shirt',
         bottom: d.outfit?.bottom || 'Tailored cotton trousers',
