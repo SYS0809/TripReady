@@ -1,3 +1,4 @@
+import process from 'node:process';
 
 const DAY_COLORS = ['#FF385C', '#008A05', '#0071C2', '#D97706', '#7C3AED', '#0F766E'];
 const HERO_IMAGES = [
