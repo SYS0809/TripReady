@@ -22,7 +22,7 @@ function requestPlace(key: string) {
     if (!response.ok) return null;
     return (await response.json()).place as PlaceMatch | null;
   })().catch(() => null).then(place => {
-    if (!place) entry.expires = Date.now() + 60000;
+    if (!place || place.photoStatus === 'unavailable') entry.expires = Date.now() + 60000;
     return place;
   });
   cache.set(key, entry);

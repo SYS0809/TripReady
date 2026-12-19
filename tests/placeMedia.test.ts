@@ -5,23 +5,23 @@ import { placeQuery, resolvePlace } from '../api/_lib/placeMedia';
 
 const claim = (value: unknown) => ({ mainsnak: { datavalue: { value } } });
 const point = (latitude: number, longitude: number) => claim({ latitude, longitude, globe: 'http://www.wikidata.org/entity/Q2' });
-const fixture = (wrong = false, photoLicense = 'CC BY-SA 4.0') => {
+const fixture = (wrong = false, photoLicense = 'CC BY-SA 4.0', imageHost = 'thumb.wikimedia.org', shared = true) => {
   const calls: URL[] = [];
   const fetcher: typeof fetch = async input => {
     const url = new URL(String(input));
     calls.push(url);
-    if (url.hostname === 'en.wikipedia.org') return Response.json({ query: {
+    if (url.hostname === 'en.wikipedia.org' && url.searchParams.get('prop') !== 'imageinfo') return Response.json({ query: {
       pages: [
         { title: 'Petronas Towers', pageprops: { wikibase_item: 'Q1' }, pageimage: 'Towers.jpg' },
         { title: 'Kuala Lumpur', pageprops: { wikibase_item: 'Q2' } },
       ], redirects: [{ from: 'Petronas Twin Towers', to: 'Petronas Towers' }],
     } });
-    if (url.hostname === 'commons.wikimedia.org') return Response.json({ query: { pages: [{ imageinfo: [{
-      mime: 'image/jpeg', thumburl: 'https://upload.wikimedia.org/wikipedia/commons/Towers.jpg',
+    if (url.hostname === 'en.wikipedia.org' && url.searchParams.get('prop') === 'imageinfo') return Response.json({ query: { pages: [{ imagerepository: shared ? 'shared' : 'local', mime: 'image/jpeg', imageinfo: [{
+      thumburl: 'https://' + imageHost + '/wikipedia/commons/thumb/Towers.jpg?utm_source=test',
       descriptionurl: 'https://commons.wikimedia.org/wiki/File:Towers.jpg',
       extmetadata: { Artist: { value: '<b>Test photographer</b>' },
         LicenseShortName: { value: photoLicense },
-        LicenseUrl: { value: 'https://creativecommons.org/licenses/by-sa/4.0/' } },
+        LicenseUrl: { value: photoLicense === 'CC0' ? 'http://creativecommons.org/publicdomain/zero/1.0/deed.en' : 'https://creativecommons.org/licenses/by-sa/4.0/' } },
     }] }] } });
     if (url.searchParams.get('ids') === 'Q9') return Response.json({ entities: { Q9: { claims: { P297: [claim('MY')] } } } });
     return Response.json({ entities: {
@@ -40,13 +40,13 @@ test('exact attraction redirect resolves independent coordinates and licensed im
   assert.equal(place?.source, 'https://www.wikidata.org/wiki/Q1');
   assert.equal(place?.image?.artist, 'Test photographer');
   assert.equal(place?.image?.license, 'CC BY-SA 4.0');
-  assert.deepEqual(calls.map(url => url.hostname), ['en.wikipedia.org','www.wikidata.org','www.wikidata.org','commons.wikimedia.org']);
+  assert.deepEqual(calls.map(url => url.hostname), ['en.wikipedia.org','www.wikidata.org','www.wikidata.org','en.wikipedia.org']);
 });
 
 test('wrong country does not get a pin or stock photo', async () => {
   const { fetcher, calls } = fixture(true);
   assert.equal(await resolvePlace({name:'Petronas Towers', city:'Kuala Lumpur', country:'MY'},fetcher),null);
-  assert.ok(calls.every(url => url.hostname !== 'commons.wikimedia.org'));
+  assert.ok(calls.every(url => url.searchParams.get('prop') !== 'imageinfo'));
 });
 
 test('coordinate result survives a missing or ineligible photo', async () => {
@@ -79,4 +79,26 @@ test('regions allow cities using the requested region label and constrained coun
   assert.equal(matchesRequestedPlaces(requestedPlaces('Goa'), labels('Panaji','IN','Rajasthan')),false);
   assert.equal(matchesRequestedPlaces(requestedPlaces('Swiss Alps'), labels('Zermatt','CH','Swiss Alps')),true);
   assert.equal(matchesRequestedPlaces(requestedPlaces('Southeast Asia'), labels('Singapore City','SG','Southeast Asia')),true);
+});
+
+test('Wikimedia thumbnail host and CC0 are accepted without tracking parameters', async () => {
+  const { fetcher } = fixture(false,'CC0');
+  const result = await resolvePlace({name:'Petronas Towers',city:'Kuala Lumpur',country:'MY'},fetcher);
+  assert.equal(result?.photoStatus,'ready');
+  assert.equal(result?.image?.url,'https://thumb.wikimedia.org/wikipedia/commons/thumb/Towers.jpg');
+  assert.match(result?.image?.licenseUrl || '',/^https:\/\/creativecommons\.org\/publicdomain\/zero\//);
+});
+
+test('accepts legacy upload URLs but rejects lookalikes and local files', async () => {
+  const query = {name:'Petronas Towers',city:'Kuala Lumpur',country:'MY'};
+  assert.equal((await resolvePlace(query, fixture(false,'CC BY-SA 4.0','upload.wikimedia.org').fetcher))?.photoStatus,'ready');
+  for (const input of [
+    fixture(false,'CC BY-SA 4.0','thumb.wikimedia.org.attacker.example'),
+    fixture(false,'CC BY-SA 4.0','thumb.wikimedia.org',false),
+  ]) {
+    const result = await resolvePlace(query,input.fetcher);
+    assert.equal(result?.photoStatus,'ineligible');
+    assert.equal(result?.image,undefined);
+    assert.equal(result?.lat,3.158);
+  }
 });

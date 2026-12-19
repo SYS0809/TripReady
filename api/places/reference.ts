@@ -5,7 +5,8 @@ export default async function handler(req: any, res: any) {
   const input = placeQuery(req.query || {});
   if (!input) return res.status(400).json({ error: 'Invalid place' });
   const place = await cachedPlace(input);
-  res.setHeader('Cache-Control', 'public, max-age=300');
-  if (place) res.setHeader('CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=3600');
+  console.info(JSON.stringify({ event: 'place_photo_resolution', photoStatus: place?.photoStatus ?? 'location_not_verified' }));
+  res.setHeader('Cache-Control', place?.image ? 'public, max-age=300' : 'public, max-age=60');
+  if (place?.image) res.setHeader('CDN-Cache-Control', 'public, s-maxage=86400, stale-while-revalidate=3600');
   return res.json({ place });
 }

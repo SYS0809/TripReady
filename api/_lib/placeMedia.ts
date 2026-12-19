@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 export type PlaceQuery = { name: string; city?: string; country: string };
 export type PlaceMatch = {
   lat: number; lng: number; source: string;
+  photoStatus: 'ready' | 'no_candidate' | 'ineligible' | 'unavailable';
   image?: { url: string; source: string; artist: string; license: string; licenseUrl: string };
 };
 type Claims = Record<string, { mainsnak?: { datavalue?: { value?: unknown } }; rank?: string }[]>;
@@ -10,7 +11,6 @@ type Page = { title: string; pageprops?: { wikibase_item?: string; disambiguatio
 const agent = 'TravelCrew/1.0 (https://www.gettravelcrew.com/)';
 const wikidata = 'https://www.wikidata.org/w/api.php';
 const wiki = 'https://en.wikipedia.org/w/api.php';
-const commons = 'https://commons.wikimedia.org/w/api.php';
 const cache = new Map<string, { result: Promise<PlaceMatch | null>; expires: number }>();
 const maxCache = 256;
 const pendingLimit = 12;
@@ -112,24 +112,45 @@ export async function resolvePlace(input: PlaceQuery, fetcher: typeof fetch = fe
   const compatible = values(claims,'P297').includes(input.country) || countries.some(id =>
     (!cityId || cityCountries.includes(id)) && values(countryItems[id]?.claims,'P297').includes(input.country));
   if (!compatible) return null;
-  const place: PlaceMatch = { ...coord, source: 'https://www.wikidata.org/wiki/' + targetId };
+  const place: PlaceMatch = {
+    ...coord, source: 'https://www.wikidata.org/wiki/' + targetId, photoStatus: 'no_candidate',
+  };
   if (!target.pageimage) return place;
   try {
-    const photo = (await read(commons, { action: 'query', prop: 'imageinfo', titles: 'File:' + target.pageimage,
+    // Wikipedia's documented shared repository supplies the original Commons metadata
+    // for these exact article images. Never accept local/non-free image replacements.
+    const page = (await read(wiki, { action: 'query', prop: 'imageinfo', titles: 'File:' + target.pageimage,
       iiprop: 'url|extmetadata|mime', iiurlwidth: '960',
-      iiextmetadatafilter: 'Artist|Attribution|LicenseShortName|LicenseUrl' }, fetcher)).query?.pages?.[0]?.imageinfo?.[0];
-    const metadata = photo?.extmetadata;
-    const artist = String(metadata?.Attribution?.value || metadata?.Artist?.value || '').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
-    const license = String(metadata?.LicenseShortName?.value || '');
-    const licenseUrl = String(metadata?.LicenseUrl?.value || '').replace(/^http:/,'https:');
-    if (typeof photo?.thumburl === 'string' && /^https:\/\/upload\.wikimedia\.org\//.test(photo.thumburl) &&
-        /^image\/(?:jpeg|webp|png)$/.test(photo.mime) &&
-        /^https:\/\/commons\.wikimedia\.org\/wiki\/File:/.test(photo.descriptionurl || '') &&
-        /^CC (?:BY(?:-SA)? |0)/i.test(license) && artist && artist.length <= 220 &&
-        /^https:\/\/creativecommons\.org\//.test(licenseUrl)) {
-      place.image = { url: photo.thumburl, source: photo.descriptionurl, license, licenseUrl, artist };
+      iiextmetadatafilter: 'Artist|Attribution|LicenseShortName|LicenseUrl' }, fetcher)).query?.pages?.[0];
+    const photo = page?.imageinfo?.[0];
+    if (page?.imagerepository !== 'shared' || !photo) {
+      place.photoStatus = 'ineligible';
+      return place;
     }
-  } catch { /* A usable geographic source does not depend on a photo. */ }
+    const metadata = photo.extmetadata;
+    const artist = String(metadata?.Attribution?.value || metadata?.Artist?.value || '').replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim();
+    const license = String(metadata?.LicenseShortName?.value || '').trim();
+    const licenseUrl = String(metadata?.LicenseUrl?.value || '').replace(/^http:/,'https:');
+    const isCcZero = /^CC\s*0(?: 1\.0)?$/i.test(license) &&
+      /^https:\/\/creativecommons\.org\/publicdomain\/zero\//.test(licenseUrl);
+    const isAttribution = /^CC BY(?:-SA)? /i.test(license) &&
+      /^https:\/\/creativecommons\.org\/licenses\/by(?:-sa)?\//.test(licenseUrl);
+    if (typeof photo.thumburl === 'string' &&
+        /^https:\/\/(?:thumb|upload)\.wikimedia\.org\/wikipedia\/commons\//.test(photo.thumburl) &&
+        /^image\/(?:jpeg|webp|png)$/.test(photo.mime ?? page.mime) &&
+        /^https:\/\/commons\.wikimedia\.org\/wiki\/File(?::|%3A)/i.test(photo.descriptionurl || '') &&
+        (isCcZero || isAttribution) && (artist || isCcZero) && artist.length <= 220) {
+      const imageUrl = new URL(photo.thumburl);
+      new URLSearchParams(imageUrl.search).forEach((_value, param) => {
+        if (param.startsWith('utm_')) imageUrl.searchParams.delete(param);
+      });
+      place.image = { url: imageUrl.href, source: photo.descriptionurl, license, licenseUrl, artist: artist || 'Wikimedia Commons' };
+      place.photoStatus = 'ready';
+    } else place.photoStatus = 'ineligible';
+  } catch {
+    // A temporary photo lookup failure must not break valid coordinates.
+    place.photoStatus = 'unavailable';
+  }
   return place;
 }
 
@@ -141,6 +162,8 @@ export function cachedPlace(input: PlaceQuery) {
   const item = { result: Promise.resolve<PlaceMatch|null>(null), expires: Date.now() + 3600000 };
   item.result = resolvePlace(input).then(result => {
     if (!result) item.expires = Date.now() + 600000;
+    else if (result.photoStatus === 'unavailable') item.expires = Date.now() + 60000;
+    else if (!result.image) item.expires = Date.now() + 600000;
     return result;
   }).catch(() => {
     item.expires = Date.now() + 60000;
