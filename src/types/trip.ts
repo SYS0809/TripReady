@@ -56,6 +56,8 @@ export interface ItineraryStop {
   title: string;
   category: 'Landmark' | 'Food' | 'Stay' | 'Transit' | 'Nature' | 'Activity';
   locationName: string;
+  city?: string;
+  countryCode?: string;
   lat: number;
   lng: number;
   transitNote: string;
@@ -83,6 +85,7 @@ export interface TripDay {
   dayNumber: number;
   date: string;
   city: string;
+  countryCode?: string;
   headline: string;
   color: string;
   heroImageUrl: string;

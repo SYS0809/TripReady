@@ -27,6 +27,21 @@ for (const first of letters) {
   }
 }
 
+// Small, explicit compatibility layer for common renamed cities. Unknown names
+// are kept verbatim; country qualifiers narrow ambiguous requests.
+const cityAliases = new Map([
+  ['bangalore', 'Bengaluru'], ['bombay', 'Mumbai'], ['saigon', 'Ho Chi Minh City'],
+  ['kl', 'Kuala Lumpur'],
+]);
+const regionCountries = new Map<string, readonly string[]>([
+  ['bali', ['ID']], ['goa', ['IN']], ['rajasthan', ['IN']], ['phuket', ['TH']],
+  ['swiss alps', ['CH']],
+  ['southeast asia', ['BN','KH','ID','LA','MY','MM','PH','SG','TH','TL','VN']],
+]);
+function cityName(input: string) {
+  return cityAliases.get(placeKey(input)) || input.trim();
+}
+
 export function requestedPlaces(input: string) {
   const normalized = input.trim().replace(/\(([^()]+)\)/g, (value, name: string) =>
     byCountryName.has(placeKey(name)) ? ', ' + name : value);
@@ -46,6 +61,7 @@ export function requestedPlaces(input: string) {
     return result;
   });
   const cities = new Map<string, string>();
+  const regions = new Map<string, string>();
   const countries = new Set<string>();
   if (wholeCountry) countries.add(wholeCountry);
   else for (const entry of chunks) {
@@ -53,12 +69,13 @@ export function requestedPlaces(input: string) {
     if (!key) continue;
     const country = byCountryName.get(key);
     if (country) countries.add(country);
-    else cities.set(key, entry.trim());
+    else if (regionCountries.has(key)) regions.set(key, entry.trim());
+    else cities.set(placeKey(cityName(entry)), cityName(entry));
   }
-  return { cities, countries };
+  return { cities, countries, regions };
 }
 
-type PlaceLabel = { city: string; countryCode: string };
+type PlaceLabel = { city: string; countryCode: string; region?: string };
 type ItineraryDay = PlaceLabel & { stops: PlaceLabel[] };
 
 export function matchesRequestedPlaces(
@@ -69,11 +86,14 @@ export function matchesRequestedPlaces(
   const seenCountries = new Set<string>();
   for (const day of days) {
     for (const place of [day, ...day.stops]) {
-      const city = placeKey(place.city);
+      const city = placeKey(cityName(place.city));
+      const region = placeKey(place.region || '');
       const code = place.countryCode.trim().toUpperCase();
       if (!city || byCountryName.has(city) || !recognizedCountryCodes.has(code)) return false;
       if (scope.countries.size && !scope.countries.has(code)) return false;
-      if (scope.cities.size && !scope.cities.has(city)) return false;
+      const isNamed = scope.cities.has(city);
+      const isRegional = scope.regions.has(region) && Boolean(regionCountries.get(region)?.includes(code));
+      if ((scope.cities.size || scope.regions.size) && !isNamed && !isRegional) return false;
       if (cityCountries.has(city) && cityCountries.get(city) !== code) return false;
       cityCountries.set(city, code);
       seenCountries.add(code);
@@ -82,7 +102,7 @@ export function matchesRequestedPlaces(
   if (
     (scope.cities.size && days.length >= scope.cities.size &&
       [...scope.cities.keys()].some(name => !cityCountries.has(name))) ||
-    (!scope.cities.size && days.length >= scope.countries.size &&
+    (!scope.cities.size && !scope.regions.size && days.length >= scope.countries.size &&
       [...scope.countries].some(code => !seenCountries.has(code)))
   ) return false;
   return true;

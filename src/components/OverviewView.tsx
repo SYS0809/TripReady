@@ -19,6 +19,7 @@ import type {
 } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
 import { TripImage } from './TripImage';
+import { cityPlace } from '../utils/placeReference';
 
 interface OverviewViewProps {
   trip: Trip;
@@ -44,10 +45,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="aspect-[4/3] sm:aspect-[16/9] w-full relative">
           <TripImage
             src={trip.coverImageUrl}
+            place={cityPlace(trip.days[0])}
             alt={`${trip.destination} editorial cover`}
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+          <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
           <div className="absolute bottom-0 inset-x-0 p-5 sm:p-7 text-white">
             <p className="text-xs font-medium text-white/85">
               {trip.destination} · {formatDateRange(trip.startDate, trip.endDate)} ·{' '}
@@ -276,6 +278,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <div className="aspect-[4/3] w-full relative overflow-hidden bg-[#F7F7F7]">
                   <TripImage
                     src={day.heroImageUrl}
+                    place={cityPlace(day)}
                     alt={`${day.city} Day ${day.dayNumber}`}
                     className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                   />

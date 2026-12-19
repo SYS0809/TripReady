@@ -149,7 +149,7 @@ async function generateContentWithRetry(
       }
       console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
         feature, attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
-        inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens) }));
+        inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens), reasoningTokens: tokenCount(usage?.completion_tokens_details?.reasoning_tokens) }));
       return parsed;
     } catch (error) {
       lastError = error;
@@ -158,7 +158,7 @@ async function generateContentWithRetry(
       console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
         feature, attemptNumber: index + 1, fallbackUsed, retry, retryReason: retry ? retryReason : undefined, finishReason, providerErrorCode: error instanceof ProviderError ? error.code : undefined, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
-        inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens) }));
+        inputTokens: tokenCount(usage?.prompt_tokens), outputTokens: tokenCount(usage?.completion_tokens), totalTokens: tokenCount(usage?.total_tokens), reasoningTokens: tokenCount(usage?.completion_tokens_details?.reasoning_tokens) }));
       const formatError = error instanceof SyntaxError ||
         (error instanceof AiHttpError && error.statusCode === 502);
       const recoverableProviderFormatError = error instanceof ProviderError && error.status === 400 &&
@@ -253,10 +253,11 @@ export async function generateTripPlan(body: Record<string, any>) {
   const diffDays = (end.getTime() - start.getTime()) / 86400000 + 1;
   if (diffDays < 1 || diffDays > 10) throw new AiHttpError(400, 'Choose a trip of 1 to 10 days.');
   const scope = requestedPlaces(destination);
-  if (!scope.cities.size && !scope.countries.size) throw new AiHttpError(400, 'Enter at least one city or country.');
+  if (!scope.cities.size && !scope.countries.size && !scope.regions.size) throw new AiHttpError(400, 'Enter at least one city or country.');
   const ai = getAIClient();
   const cityScope = [...scope.cities.values()].join(' | ');
   const countryScope = [...scope.countries].join(' | ');
+  const regionScope = [...scope.regions.values()].join(' | ');
 
   const prompt = `Create a realistic, detailed ${diffDays}-day travel plan for ${destination.trim()} from ${startDate} to ${endDate} for ${travelerNames.join(', ')}.
 Style vibe: ${styleVibe || 'Editorial cultural & culinary exploration'}.
@@ -264,6 +265,7 @@ Total group budget cap: ${Number(budgetCapUsd) || 2800} USD.
 Requirements:
 - Use consecutive ISO dates starting on the requested start date.
 - Explicit city names: ${cityScope || 'none; choose cities in the named countries'}. Explicit country codes: ${countryScope || 'none; use each requested city’s country'}. If cities are named, repeat those exact names in city fields and don't add other cities. Cover all explicitly requested cities if there are enough days.
+- Named regions: ${regionScope || 'none'}. If provided, use the exact region field on each day or stop inside it and give the actual city. If both cities and regions are named, use only the named cities or places inside the named regions.
 - For every day and stop, supply its city and two-letter countryCode. Do not add locations outside the destination, including on day trips.
 - Every itinerary stop MUST have accurate real-world latitude and longitude coordinates (lat, lng) in ${destination.trim()}.
 - Include exactly three stops per day: Morning, Afternoon, Evening. Use short transit notes and estimated USD costs.
@@ -314,6 +316,7 @@ Requirements:
                 date: { type: Type.STRING },
                 city: { type: Type.STRING },
                 countryCode: { type: Type.STRING },
+                region: { type: Type.STRING },
                 headline: { type: Type.STRING },
                 weather: {
                   type: Type.OBJECT,
@@ -362,6 +365,7 @@ Requirements:
                       locationName: { type: Type.STRING },
                       city: { type: Type.STRING },
                       countryCode: { type: Type.STRING },
+                      region: { type: Type.STRING },
                       lat: { type: Type.NUMBER },
                       lng: { type: Type.NUMBER },
                       transitNote: { type: Type.STRING },
@@ -514,6 +518,7 @@ Requirements:
       dayNumber: d.dayNumber || idx + 1,
       date: d.date || startDate,
       city: d.city || destination,
+      countryCode: d.countryCode,
       headline: d.headline || `Day ${idx + 1} in ${destination}`,
       color: DAY_COLORS[idx % DAY_COLORS.length],
       heroImageUrl: '',
@@ -540,6 +545,8 @@ Requirements:
             ? s.category
             : 'Activity',
           locationName: s.locationName || destination,
+          city: s.city,
+          countryCode: s.countryCode,
           lat: s.lat,
           lng: s.lng,
           transitNote: s.transitNote || 'Short taxi or walk',

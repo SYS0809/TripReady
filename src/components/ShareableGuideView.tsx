@@ -12,6 +12,7 @@ import {
 import type { BudgetSummary, ReadinessBreakdown, Trip } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
 import { TripImage } from './TripImage';
+import { cityPlace } from '../utils/placeReference';
 
 interface ShareableGuideViewProps {
   trip: Trip;
@@ -133,10 +134,11 @@ export const ShareableGuideView: React.FC<ShareableGuideViewProps> = ({
           <div className="aspect-[16/9] w-full relative bg-[#F7F7F7]">
             <TripImage
               src={trip.coverImageUrl}
+            place={cityPlace(trip.days[0])}
               alt={trip.title}
               className="w-full h-full object-cover"
             />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+            <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
             <div className="absolute bottom-0 inset-x-0 p-6 text-white">
               <p className="text-xs font-medium text-white/85">
                 TripReady Guidebook · {trip.destination} ·{' '}
