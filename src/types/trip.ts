@@ -41,6 +41,7 @@ export interface Companion {
 }
 
 export interface WeatherForecast {
+  forecastAvailable?: boolean;
   condition: 'Sunny' | 'Partly Cloudy' | 'Tropical Showers' | 'Clear Evening' | 'Breezy';
   highC: number;
   lowC: number;
@@ -61,6 +62,7 @@ export interface ItineraryStop {
   transitNote: string;
   bookingRefId?: string;
   estimatedCostUsd: number;
+  costEstimateAvailable?: boolean;
   notes: string;
 }
 
