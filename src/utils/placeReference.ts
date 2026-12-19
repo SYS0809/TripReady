@@ -12,6 +12,27 @@ export function stopPlace(stop: ItineraryStop, parentCity: string): PlaceQuery |
   return stop.countryCode ? { name: stop.locationName, city: stop.city || parentCity, country: stop.countryCode.toUpperCase() } : undefined;
 }
 
+/** Day photos illustrate an actual stop, not the city's generic cover. */
+export function dayPhotoCandidates(days: readonly Pick<TripDay, 'city' | 'countryCode' | 'stops'>[]): PlaceQuery[][] {
+  const normalized = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const cities = new Set(days.map(day => normalized(day.city)));
+  const seen = new Set<string>();
+  return days.map(day => {
+    const candidates: PlaceQuery[] = [];
+    for (const stop of day.stops) {
+      const place = stopPlace({ ...stop, countryCode: stop.countryCode || day.countryCode }, day.city);
+      const placeName = place?.name.trim();
+      if (!place || !placeName || cities.has(normalized(placeName)) || normalized(placeName) === normalized(place.city || '')) continue;
+      const key = normalized(placeName) + '|' + normalized(place.city || '') + '|' + place.country;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      candidates.push({ ...place, name: placeName });
+      if (candidates.length === 3) break;
+    }
+    return candidates;
+  });
+}
+
 function requestPlace(key: string) {
   const cached = cache.get(key);
   if (cached && cached.expires > Date.now()) return cached.request;

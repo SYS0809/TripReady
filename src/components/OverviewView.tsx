@@ -19,7 +19,7 @@ import type {
 } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
 import { TripImage } from './TripImage';
-import { cityPlace } from '../utils/placeReference';
+import { cityPlace, dayPhotoCandidates } from '../utils/placeReference';
 
 interface OverviewViewProps {
   trip: Trip;
@@ -38,6 +38,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onFocusDayOnMap,
   onOpenStylist,
 }) => {
+  const dayPhotos = React.useMemo(() => dayPhotoCandidates(trip.days), [trip.days]);
   return (
     <div className="space-y-8 pb-12">
       {/* Editorial Hero Banner */}
@@ -263,7 +264,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {trip.days.map((day) => {
+          {trip.days.map((day, index) => {
             const WeatherIcon =
               day.weather.condition === 'Tropical Showers'
                 ? CloudRain
@@ -278,7 +279,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <div className="aspect-[4/3] w-full relative overflow-hidden bg-[#F7F7F7]">
                   <TripImage
                     src={day.heroImageUrl}
-                    place={cityPlace(day)}
+                    key={JSON.stringify(dayPhotos[index])}
+                    dayPlaces={dayPhotos[index]}
                     alt={`${day.city} Day ${day.dayNumber}`}
                     className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                   />
