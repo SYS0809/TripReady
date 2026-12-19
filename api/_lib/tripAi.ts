@@ -29,11 +29,23 @@ export function getMapsConfig() {
 const Type = { OBJECT: 'object', ARRAY: 'array', STRING: 'string', INTEGER: 'integer', NUMBER: 'number' } as const;
 
 function getAIClient() {
-  const apiKey = process.env.GROQ_API_KEY;
-  if (!apiKey || (process.env.AI_PROVIDER && process.env.AI_PROVIDER !== 'groq')) {
-    throw new AiHttpError(503, 'AI planning is not configured. Please try again later.');
-  }
-  return { apiKey, model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b' };
+  const primary = process.env.AI_PROVIDER || 'groq';
+  if (!['groq', 'cloudflare'].includes(primary)) throw new AiHttpError(503, 'AI planning is not configured.');
+  const groq = process.env.GROQ_API_KEY ? {
+    provider: 'groq', apiKey: process.env.GROQ_API_KEY,
+    model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b',
+    url: 'https://api.groq.com/openai/v1/chat/completions'
+  } : undefined;
+  const cf = process.env.CLOUDFLARE_API_TOKEN && process.env.CLOUDFLARE_ACCOUNT_ID ? {
+    provider: 'cloudflare', apiKey: process.env.CLOUDFLARE_API_TOKEN,
+    model: process.env.CLOUDFLARE_MODEL || '@cf/openai/gpt-oss-20b',
+    url: 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(process.env.CLOUDFLARE_ACCOUNT_ID) + '/ai/v1/chat/completions'
+  } : undefined;
+  const providers = [primary === 'groq' ? groq : cf,
+    primary === 'groq' && process.env.AI_FALLBACK_PROVIDER === 'cloudflare' ? cf : undefined]
+    .filter((p): p is NonNullable<typeof p> => Boolean(p));
+  if (!providers.length) throw new AiHttpError(503, 'AI planning is not configured. Please try again later.');
+  return providers;
 }
 
 function matchesSchema(value: any, schema: any): boolean {
@@ -52,40 +64,48 @@ function matchesSchema(value: any, schema: any): boolean {
 }
 
 class ProviderError extends Error {
-  constructor(public status: number) { super('Groq request failed (' + status + ')'); }
+  constructor(public status: number) { super('AI provider request failed (' + status + ')'); }
 }
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
 async function generateContentWithRetry(
-  ai: ReturnType<typeof getAIClient>,
+  providers: ReturnType<typeof getAIClient>,
   request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean }
 ) {
   const schema = request.config.responseSchema;
-  // JSON object mode also supports the stylist's array via an envelope.
   const wrapped = schema.type === 'array';
   const outputSchema = wrapped
     ? { type: 'object', properties: { items: schema }, required: ['items'] }
     : schema;
-  for (let attempt = 1; attempt <= 2; attempt++) {
+  const feature = wrapped ? 'stylist' : 'itinerary';
+  const started = Date.now();
+  let lastError: unknown;
+  for (const ai of providers) {
+    const attemptStarted = Date.now();
+    const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
+    let usage: any;
     try {
-      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      const remaining = 52000 - (Date.now() - started);
+      if (remaining <= 0) throw new AiHttpError(504, 'AI planning timed out.');
+      const response = await fetch(ai.url, {
         method: 'POST',
         headers: { Authorization: 'Bearer ' + ai.apiKey, 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(45000),
+        signal: AbortSignal.timeout(Math.min(remaining, providers.length > 1 && !fallbackUsed ? 25000 : 45000)),
         body: JSON.stringify({
           model: ai.model,
           messages: [
             { role: 'system', content: request.config.systemInstruction +
-              '\nReturn only a JSON object matching this schema: ' + JSON.stringify(outputSchema) },
+              '\nReturn only a JSON object matching this schema: ' + JSON.stringify(outputSchema) +
+              '\nKeep descriptions concise; avoid redundant prose.' },
             { role: 'user', content: request.contents }
           ],
           response_format: { type: 'json_object' },
-          max_completion_tokens: 8192,
+          ...(ai.provider === 'groq' ? { max_completion_tokens: wrapped ? 2048 : 8192 } : { max_tokens: wrapped ? 2048 : 8192 }),
+          reasoning_effort: 'low',
         }),
       });
       if (!response.ok) throw new ProviderError(response.status);
       const result = await response.json();
+      usage = result.usage;
       const choice = result.choices?.[0];
       if (choice?.finish_reason !== 'stop') throw new AiHttpError(502, 'AI returned an incomplete response.');
       const envelope = JSON.parse(choice.message.content);
@@ -93,15 +113,21 @@ async function generateContentWithRetry(
       if (!matchesSchema(parsed, schema) || (request.isValidJson && !request.isValidJson(parsed))) {
         throw new AiHttpError(502, 'AI returned an incomplete response.');
       }
+      console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
+        feature, fallbackUsed, durationMs: Date.now() - attemptStarted,
+        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
       return parsed;
     } catch (error) {
-      const transient = error instanceof ProviderError && [500, 502, 503, 504].includes(error.status);
-      console.warn('Groq generation failed', { model: ai.model, attempt, status: error instanceof ProviderError ? error.status : undefined });
-      if (!transient || attempt === 2) throw error;
-      await sleep(750);
+      lastError = error;
+      console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
+        feature, fallbackUsed, durationMs: Date.now() - attemptStarted,
+        status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
+        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens }));
+      // Do not retry the same provider or send invalid client requests to another provider.
+      if (error instanceof ProviderError && ![401, 402, 403, 404, 429, 500, 502, 503, 504].includes(error.status)) throw error;
     }
   }
-  throw new AiHttpError(503, 'AI planning is temporarily unavailable.');
+  throw lastError || new AiHttpError(503, 'AI planning is temporarily unavailable.');
 }
 
 // Retain the old export name temporarily for existing route imports.
