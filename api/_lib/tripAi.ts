@@ -59,8 +59,28 @@ function matchesSchema(value: any, schema: any): boolean {
   }
 }
 
+const GENERATION_BUDGET_MS = 52_000;
+const MAX_RETRY_DELAY_MS = 1_500;
+const MIN_RETRY_WINDOW_MS = 8_000;
+const RETRYABLE_STATUS = [429, 500, 502, 503, 504];
+
 class ProviderError extends Error {
-  constructor(public status: number, public code: string = 'unknown') { super('AI provider request failed (' + status + ')'); }
+  constructor(
+    public status: number,
+    public code: string = 'unknown',
+    public retryAfter: string | null = null,
+  ) { super('AI provider request failed (' + status + ')'); }
+}
+
+function retryDelay(error: ProviderError): number | null {
+  if (!RETRYABLE_STATUS.includes(error.status)) return null;
+  if (error.retryAfter === null) {
+    // Avoid immediately hitting a rate-limited provider when its window is unknown.
+    return error.status === 429 ? null : 350 + Math.floor(Math.random() * 300);
+  }
+  const hint = error.retryAfter.trim();
+  const delay = /^\d+$/.test(hint) ? Number(hint) * 1000 : Math.max(0, Date.parse(hint) - Date.now());
+  return Number.isFinite(delay) && delay <= MAX_RETRY_DELAY_MS ? delay : null;
 }
 
 async function generateContentWithRetry(
@@ -76,14 +96,16 @@ async function generateContentWithRetry(
   const started = Date.now();
   let lastError: unknown;
   let fallbackReason = providers[0]?.provider !== (process.env.AI_PROVIDER || 'groq') ? 'primary_not_configured' : undefined;
-  for (const ai of providers) {
+  const attempts = [...providers];
+  for (const [index, ai] of attempts.entries()) {
+    const retry = index >= providers.length;
     const attemptStarted = Date.now();
     const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
     let usage: any;
     let finishReason: string | undefined;
     const maxTokens = ai.provider === 'cloudflare' ? Math.min(8192, Math.max(request.maxTokens, wrapped ? 3072 : request.maxTokens + 1500)) : request.maxTokens;
     try {
-      const remaining = 52000 - (Date.now() - started);
+      const remaining = GENERATION_BUDGET_MS - (Date.now() - started);
       if (remaining <= 0) throw new AiHttpError(504, 'AI planning timed out.');
       const response = await fetch(ai.url, {
         method: 'POST',
@@ -106,7 +128,7 @@ async function generateContentWithRetry(
         const payload = await response.json().catch(() => null);
         const code = payload?.error?.code;
         const safeCode = ['json_validate_failed', 'invalid_json', 'length', 'context_length_exceeded', 'rate_limit_exceeded'].includes(code) ? code : 'unknown';
-        throw new ProviderError(response.status, safeCode);
+        throw new ProviderError(response.status, safeCode, response.headers.get('Retry-After'));
       }
       const result = await response.json();
       usage = result.usage;
@@ -119,7 +141,7 @@ async function generateContentWithRetry(
         throw new AiHttpError(502, 'AI returned an incomplete response.');
       }
       console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
-        feature, fallbackUsed, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
+        feature, fallbackUsed, retry, finishReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
       return parsed;
     } catch (error) {
@@ -127,27 +149,51 @@ async function generateContentWithRetry(
       const failureReason = error instanceof ProviderError ? `http_${error.status}` : error instanceof SyntaxError ? 'invalid_json' : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : error instanceof AiHttpError ? 'invalid_or_incomplete_response' : 'network_or_unknown';
       if (!fallbackUsed) fallbackReason = failureReason;
       console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
-        feature, fallbackUsed, finishReason, providerErrorCode: error instanceof ProviderError ? error.code : undefined, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
+        feature, fallbackUsed, retry, finishReason, providerErrorCode: error instanceof ProviderError ? error.code : undefined, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: maxTokens, durationMs: Date.now() - attemptStarted,
         status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
         inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
-      // Do not retry the same provider or send invalid client requests to another provider.
-      if (error instanceof ProviderError && ![401, 402, 403, 404, 429, 500, 502, 503, 504].includes(error.status) && !(error.status === 400 && ['json_validate_failed', 'invalid_json', 'length', 'context_length_exceeded'].includes(error.code))) throw error;
+      if (!(error instanceof ProviderError)) continue;
+      const recoverable = [401, 402, 403, 404, ...RETRYABLE_STATUS].includes(error.status) ||
+        (error.status === 400 && ['json_validate_failed', 'invalid_json', 'length', 'context_length_exceeded'].includes(error.code));
+      if (!recoverable) throw error;
+
+      // Switch providers first. Retry the last provider at most once on a transient HTTP failure.
+      if (!retry && index === providers.length - 1) {
+        const delay = retryDelay(error);
+        if (delay !== null && GENERATION_BUDGET_MS - (Date.now() - started) >= delay + MIN_RETRY_WINDOW_MS) {
+          if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+          attempts.push(ai);
+        }
+      }
     }
   }
   throw lastError || new AiHttpError(503, 'AI planning is temporarily unavailable.');
 }
 
-// Retain the old export name temporarily for existing route imports.
-export function normalizeGeminiHttpError(error: unknown): { statusCode: number; message: string } {
-  if (error instanceof AiHttpError) return { statusCode: error.statusCode, message: error.message };
-  if (error instanceof ProviderError) {
-    if (error.status === 429) return { statusCode: 429, message: 'AI usage limit reached. Please try again later or create a starter trip.' };
-    if ([401, 402, 403, 404, 400].includes(error.status)) return { statusCode: 503, message: 'AI planning is unavailable. Please create a starter trip or try again later.' };
-    if (error.status >= 500) return { statusCode: 503, message: 'AI service is temporarily unavailable. Please try again later.' };
+export function normalizeAiHttpError(
+  error: unknown,
+  feature: 'itinerary' | 'stylist',
+): { statusCode: number; message: string } {
+  const planner = feature === 'itinerary';
+  const retry = planner ? 'Try again or choose Create starter trip.' : 'Try again with a shorter request.';
+  if (error instanceof AiHttpError && error.statusCode === 400) {
+    return { statusCode: 400, message: error.message };
   }
-  if (error instanceof SyntaxError) return { statusCode: 502, message: 'AI returned an invalid response. Please try again.' };
-  if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) return { statusCode: 504, message: 'AI planning timed out. Please try again.' };
-  return { statusCode: 502, message: 'AI request failed. Please try again.' };
+  if (error instanceof ProviderError && error.status === 429) {
+    return { statusCode: 429, message: planner
+      ? 'AI trip planning has reached its usage limit. Try again later or choose Create starter trip.'
+      : 'AI Stylist has reached its usage limit. Your trip is unchanged. Try again later.' };
+  }
+  if ((error instanceof AiHttpError && error.statusCode === 504) ||
+      (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name))) {
+    return { statusCode: 504, message: `The AI request took too long. ${retry}` };
+  }
+  if (error instanceof SyntaxError || (error instanceof AiHttpError && error.statusCode === 502)) {
+    return { statusCode: 502, message: `The AI returned an incomplete result. ${retry}` };
+  }
+  return { statusCode: 503, message: planner
+    ? 'AI trip planning is temporarily unavailable. Try again later or choose Create starter trip.'
+    : 'AI Stylist is temporarily unavailable. Your trip is unchanged. Try again later.' };
 }
 
 function hasValidStopCoordinates(stop: any): boolean {
@@ -173,7 +219,6 @@ export async function generateTripPlan(body: Record<string, any>) {
     throw new AiHttpError(400, 'Start date and end date are required.');
   }
 
-  const ai = getAIClient();
   const travelerNames: string[] =
     Array.isArray(travelers) && travelers.length > 0
       ? travelers.map((t: unknown) => String(t).trim()).filter(Boolean)
@@ -181,8 +226,13 @@ export async function generateTripPlan(body: Record<string, any>) {
 
   const start = new Date(`${startDate}T00:00:00Z`);
   const end = new Date(`${endDate}T00:00:00Z`);
-  const diffDays = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
-  if (!Number.isFinite(diffDays) || diffDays < 1 || diffDays > 10) throw new AiHttpError(400, 'Choose a trip of 1 to 10 days.');
+  if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime()) ||
+      start.toISOString().slice(0, 10) !== startDate || end.toISOString().slice(0, 10) !== endDate) {
+    throw new AiHttpError(400, 'Enter valid start and end dates.');
+  }
+  const diffDays = (end.getTime() - start.getTime()) / 86400000 + 1;
+  if (diffDays < 1 || diffDays > 10) throw new AiHttpError(400, 'Choose a trip of 1 to 10 days.');
+  const ai = getAIClient();
 
   const prompt = `Create a realistic, detailed ${diffDays}-day travel plan for ${destination.trim()} from ${startDate} to ${endDate} for ${travelerNames.join(', ')}.
 Style vibe: ${styleVibe || 'Editorial cultural & culinary exploration'}.
@@ -203,7 +253,8 @@ Requirements:
         parsed.days.every((d: any, i: number) =>
           d.dayNumber === i + 1 &&
           d.date === new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10) &&
-          Array.isArray(d.stops) && d.stops.length === 3 && d.stops.every(hasValidStopCoordinates))),
+          Array.isArray(d.stops) && d.stops.length === 3 && d.stops.every(hasValidStopCoordinates) &&
+          ['Morning', 'Afternoon', 'Evening'].every(block => d.stops.some((stop: any) => stop.timeBlock === block)))),
     config: {
       systemInstruction:
         'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
@@ -602,8 +653,11 @@ Return exactly 2 concise actionable suggestions. For outfit_swap include only ou
     maxTokens: 1536,
     isValidJson: (parsed) =>
       Array.isArray(parsed) &&
-      parsed.length > 0 &&
-      parsed.every((s: any) => Boolean(s?.title && s?.rationale && (s.type === 'outfit_swap' ? s.outfitPatch : s.type === 'missing_gear' && s.gearItem))),
+      parsed.length === 2 &&
+      parsed.every((s: any) => Boolean(s?.title?.trim() && s?.rationale?.trim() &&
+        (s.type === 'outfit_swap'
+          ? s.outfitPatch && !s.gearItem && s.dayNumber === (Number(dayNumber) || 1)
+          : s.type === 'missing_gear' && s.gearItem && !s.outfitPatch))),
     config: {
       systemInstruction:
         'Provide concise, practical, weather-accurate outfit swaps and packable gear recommendations in JSON.',

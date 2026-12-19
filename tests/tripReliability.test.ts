@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { generateTripPlan } from '../api/_lib/tripAi';
+import { generateTripPlan, generateStylistSuggestions, normalizeAiHttpError } from '../api/_lib/tripAi';
 
 const startDate = '2027-02-01';
 const endDate = '2027-02-10';
@@ -96,5 +96,86 @@ test('uses a valid fallback after an allowlisted provider error and a duplicate 
   ], async urls => {
     assert.equal((await generateTripPlan(body)).days.length, 10);
     assert.equal(urls.length, 2);
+  });
+});
+
+const transient = (status: number, wait: string) =>
+  Response.json({ error: { code: 'hidden', message: 'private provider detail' } },
+    { status, headers: { 'Retry-After': wait } });
+
+test('uses fallback before spending one retry, and stops after that retry', async () => {
+  await withStubbedProviders([transient(503, '0'), transient(503, '0'), reply(plan())], async urls => {
+    assert.equal((await generateTripPlan(body)).days.length, 10);
+    assert.deepEqual(urls.map(url => new URL(url).hostname),
+      ['api.groq.com', 'api.cloudflare.com', 'api.cloudflare.com']);
+  });
+  await withStubbedProviders([transient(503, '0'), transient(503, '0'), transient(503, '0')], async urls => {
+    await assert.rejects(generateTripPlan(body), (error: unknown) => {
+      assert.equal(normalizeAiHttpError(error, 'itinerary').statusCode, 503);
+      return true;
+    });
+    assert.equal(urls.length, 3);
+  });
+});
+
+test('does not retry beyond Retry-After budget or on a non-recoverable request', async () => {
+  await withStubbedProviders([transient(429, '60'), transient(429, '60')], async urls => {
+    await assert.rejects(generateTripPlan(body), (error: unknown) => {
+      const result = normalizeAiHttpError(error, 'itinerary');
+      assert.equal(result.statusCode, 429);
+      assert.match(result.message, /Create starter trip/);
+      assert.doesNotMatch(result.message, /private provider detail/);
+      return true;
+    });
+    assert.equal(urls.length, 2);
+  });
+  await withStubbedProviders([transient(400, '0')], async urls => {
+    await assert.rejects(generateTripPlan(body));
+    assert.equal(urls.length, 1);
+  });
+});
+
+test('rejects an impossible calendar date without calling a provider', async () => {
+  await withStubbedProviders([], async urls => {
+    await assert.rejects(generateTripPlan({
+      ...body, startDate: '2027-02-30', endDate: '2027-03-03',
+    }), { statusCode: 400 });
+    assert.equal(urls.length, 0);
+  });
+});
+
+test('rejects a day with two Morning slots even when all coordinates are valid', async () => {
+  const invalid = plan();
+  invalid.days[0].stops[1].timeBlock = 'Morning';
+  await withStubbedProviders([reply(invalid), reply(plan())], async urls => {
+    const trip = await generateTripPlan(body);
+    assert.equal(urls.length, 2);
+    assert.equal(trip.days[0].stops[1].timeBlock, 'Afternoon');
+  });
+});
+
+test('repeated stylist requests return two suggestions; a wrong-day outfit falls back', async () => {
+  const outfit = {
+    type: 'outfit_swap', title: 'Light layers', rationale: 'It is cool', dayNumber: 2,
+    outfitPatch: {
+      title: 'Layers', top: 'Shirt', bottom: 'Trousers', footwear: 'Shoes',
+      outerwear: 'Jacket', dressCodeRule: 'None',
+    },
+  };
+  const gear = {
+    type: 'missing_gear', title: 'Pack a hat', rationale: 'Bright sun', dayNumber: 2,
+    gearItem: { name: 'Hat', retailer: 'Uniqlo', priceUsd: 20, productNote: 'Wide brim', category: 'Clothing' },
+  };
+  const wrap = (day: number) => Response.json({
+    choices: [{ finish_reason: 'stop', message: {
+      content: JSON.stringify({ items: [{ ...outfit, dayNumber: day }, gear] }),
+    } }],
+  });
+  await withStubbedProviders([wrap(1), wrap(2), wrap(2)], async urls => {
+    const request = { destination: body.destination, dayNumber: 2, requestPrompt: 'Suggest layers' };
+    assert.equal((await generateStylistSuggestions(request))[0].dayNumber, 2);
+    assert.equal((await generateStylistSuggestions(request)).length, 2);
+    assert.deepEqual(urls.map(url => new URL(url).hostname),
+      ['api.groq.com', 'api.cloudflare.com', 'api.groq.com']);
   });
 });

@@ -62,19 +62,16 @@ export const AIStylistDrawer: React.FC<AIStylistDrawerProps> = ({
           requestPrompt: query,
         }),
       });
-      const rawText = await res.text();
-      let data: Record<string, any> = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch {
-        data = { error: rawText };
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !Array.isArray(data?.suggestions)) {
+        setError(typeof data?.error === 'string' && data.error.trim()
+          ? data.error
+          : 'Could not load stylist suggestions. Your trip is unchanged. Try again.');
+        return;
       }
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not reach AI Stylist.');
-      }
-      setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load stylist ideas.');
+      setSuggestions(data.suggestions);
+    } catch {
+      setError('Could not connect to AI Stylist. Check your connection and try again.');
     } finally {
       setLoading(false);
     }

@@ -1,4 +1,4 @@
-import { generateTripPlan, normalizeGeminiHttpError } from '../_lib/tripAi.js';
+import { generateTripPlan, normalizeAiHttpError } from '../_lib/tripAi.js';
 
 function parseBody(body: unknown): Record<string, any> {
   if (!body) return {};
@@ -21,7 +21,7 @@ export default async function handler(req: any, res: any) {
     return res.status(200).json({ trip });
   } catch (err) {
     console.error('Vercel /api/ai/generate-trip error:', err);
-    const { statusCode, message } = normalizeGeminiHttpError(err);
+    const { statusCode, message } = normalizeAiHttpError(err, 'itinerary');
     return res.status(statusCode).json({ error: message });
   }
 }
