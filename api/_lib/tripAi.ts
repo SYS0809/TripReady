@@ -150,6 +150,11 @@ export function normalizeGeminiHttpError(error: unknown): { statusCode: number; 
   return { statusCode: 502, message: 'AI request failed. Please try again.' };
 }
 
+function hasValidStopCoordinates(stop: any): boolean {
+  return Number.isFinite(stop?.lat) && Math.abs(stop.lat) <= 90 &&
+    Number.isFinite(stop?.lng) && Math.abs(stop.lng) <= 180;
+}
+
 export async function generateTripPlan(body: Record<string, any>) {
   const {
     destination,
@@ -194,7 +199,11 @@ Requirements:
     contents: prompt,
     maxTokens: Math.min(7000, 1800 + diffDays * 600),
     isValidJson: (parsed) =>
-      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length === diffDays && parsed.days.every((d: any, i: number) => d.dayNumber === i + 1 && d.date === new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10))),
+      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length === diffDays &&
+        parsed.days.every((d: any, i: number) =>
+          d.dayNumber === i + 1 &&
+          d.date === new Date(start.getTime() + i * 86400000).toISOString().slice(0, 10) &&
+          Array.isArray(d.stops) && d.stops.length === 3 && d.stops.every(hasValidStopCoordinates))),
     config: {
       systemInstruction:
         'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
@@ -445,8 +454,8 @@ Requirements:
             ? s.category
             : 'Activity',
           locationName: s.locationName || destination,
-          lat: Number(s.lat) || 3.15,
-          lng: Number(s.lng) || 101.71,
+          lat: s.lat,
+          lng: s.lng,
           transitNote: s.transitNote || 'Short taxi or walk',
           estimatedCostUsd: Number(s.estimatedCostUsd) || 35,
           notes: s.notes || '',

@@ -18,6 +18,7 @@ import type {
   WorkspaceSection,
 } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
+import { TripImage } from './TripImage';
 
 interface OverviewViewProps {
   trip: Trip;
@@ -41,10 +42,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {/* Editorial Hero Banner */}
       <section className="relative rounded-2xl overflow-hidden border border-[#EBEBEB] bg-[#F7F7F7]">
         <div className="aspect-[4/3] sm:aspect-[16/9] w-full relative">
-          <img
+          <TripImage
             src={trip.coverImageUrl}
             alt={`${trip.destination} editorial cover`}
-            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
@@ -274,10 +274,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 className="group border border-[#EBEBEB] rounded-2xl overflow-hidden bg-white hover:shadow-md transition-shadow duration-150 flex flex-col"
               >
                 <div className="aspect-[4/3] w-full relative overflow-hidden bg-[#F7F7F7]">
-                  <img
+                  <TripImage
                     src={day.heroImageUrl}
                     alt={`${day.city} Day ${day.dayNumber}`}
-                    referrerPolicy="no-referrer"
                     className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                   />
                   <div className="absolute top-3 left-3 px-2.5 py-1 rounded-full bg-white/95 text-[#222222] text-xs font-semibold shadow-sm flex items-center gap-1.5">

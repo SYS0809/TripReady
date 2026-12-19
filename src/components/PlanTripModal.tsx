@@ -124,7 +124,7 @@ const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
       startDate,
       endDate,
       styleVibe: tripPreferences,
-      coverImageUrl: '/src/assets/images/malaysia_kl_skyline_1795947744536.jpg',
+      coverImageUrl: '',
       budgetCapUsd: Number(budgetCapUsd) || 2500,
       displayCurrency: currency,
       companions: names.map((name, i) => ({
@@ -142,8 +142,7 @@ const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
           city: destination.trim(),
           headline: `Day 1 Arrival in ${destination.trim()}`,
           color: DAY_COLORS[0],
-          heroImageUrl:
-            '/src/assets/images/penang_georgetown_street_1795947743100.jpg',
+          heroImageUrl: '',
           weather: {
             condition: 'Partly Cloudy',
             highC: 24,
