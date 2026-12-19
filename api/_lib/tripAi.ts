@@ -69,7 +69,7 @@ class ProviderError extends Error {
 
 async function generateContentWithRetry(
   providers: ReturnType<typeof getAIClient>,
-  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean }
+  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean; maxTokens: number }
 ) {
   const schema = request.config.responseSchema;
   const wrapped = schema.type === 'array';
@@ -79,6 +79,7 @@ async function generateContentWithRetry(
   const feature = wrapped ? 'stylist' : 'itinerary';
   const started = Date.now();
   let lastError: unknown;
+  let fallbackReason = providers[0]?.provider !== (process.env.AI_PROVIDER || 'groq') ? 'primary_not_configured' : undefined;
   for (const ai of providers) {
     const attemptStarted = Date.now();
     const fallbackUsed = ai.provider !== (process.env.AI_PROVIDER || 'groq');
@@ -99,7 +100,7 @@ async function generateContentWithRetry(
             { role: 'user', content: request.contents }
           ],
           response_format: { type: 'json_object' },
-          ...(ai.provider === 'groq' ? { max_completion_tokens: wrapped ? 2048 : 8192 } : { max_tokens: wrapped ? 2048 : 8192 }),
+          ...(ai.provider === 'groq' ? { max_completion_tokens: request.maxTokens } : { max_tokens: request.maxTokens }),
           ...(ai.provider === 'groq' && ai.model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
         }),
       });
@@ -114,15 +115,17 @@ async function generateContentWithRetry(
         throw new AiHttpError(502, 'AI returned an incomplete response.');
       }
       console.info(JSON.stringify({ event: 'ai_generation_completed', provider: ai.provider, model: ai.model,
-        feature, fallbackUsed, durationMs: Date.now() - attemptStarted,
+        feature, fallbackUsed, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: request.maxTokens, durationMs: Date.now() - attemptStarted,
         inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
       return parsed;
     } catch (error) {
       lastError = error;
+      const failureReason = error instanceof ProviderError ? `http_${error.status}` : error instanceof SyntaxError ? 'invalid_json' : error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name) ? 'timeout' : error instanceof AiHttpError ? 'invalid_or_incomplete_response' : 'network_or_unknown';
+      if (!fallbackUsed) fallbackReason = failureReason;
       console.warn(JSON.stringify({ event: 'ai_generation_failed', provider: ai.provider, model: ai.model,
-        feature, fallbackUsed, durationMs: Date.now() - attemptStarted,
+        feature, fallbackUsed, failureReason, fallbackReason: fallbackUsed ? fallbackReason : undefined, maxCompletionTokens: request.maxTokens, durationMs: Date.now() - attemptStarted,
         status: error instanceof ProviderError ? error.status : error instanceof AiHttpError ? error.statusCode : undefined,
-        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens }));
+        inputTokens: usage?.prompt_tokens, outputTokens: usage?.completion_tokens, totalTokens: usage?.total_tokens }));
       // Do not retry the same provider or send invalid client requests to another provider.
       if (error instanceof ProviderError && ![401, 402, 403, 404, 429, 500, 502, 503, 504].includes(error.status)) throw error;
     }
@@ -179,14 +182,16 @@ Style vibe: ${styleVibe || 'Editorial cultural & culinary exploration'}.
 Total group budget cap: ${Number(budgetCapUsd) || 2800} USD.
 Requirements:
 - Every itinerary stop MUST have accurate real-world latitude and longitude coordinates (lat, lng) in ${destination.trim()}.
-- Include Morning, Afternoon, and Evening stops for each day with realistic transit notes and estimated USD costs.
+- Include exactly three stops per day: Morning, Afternoon, Evening. Use short transit notes and estimated USD costs.
 - Pair each day with a weather forecast and a weather-aware outfit (top, bottom, footwear, outerwear, accessory) plus specific local cultural/venue dress-code rules.
-- Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.`;
+- Include categorized packing items, 4 shoppable missing gear items (from Amazon, Uniqlo, Myntra, or Decathlon), realistic flight/stay/activity bookings with sample PNR codes, required travel documents, and planned budget expenses.
+- Use short phrases, not paragraphs; 6–10 packing items, 3–4 sample bookings, 3–5 documents and 5–7 budget entries. Do not omit required fields.`;
 
   const raw = await generateContentWithRetry(ai, {
     contents: prompt,
+    maxTokens: Math.min(6000, 1800 + diffDays * 600),
     isValidJson: (parsed) =>
-      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length > 0),
+      Boolean(parsed && Array.isArray(parsed.days) && parsed.days.length === diffDays),
     config: {
       systemInstruction:
         'You are TripReady, an expert travel concierge, wardrobe stylist, and budget planner. Return clean, accurate JSON matching the schema.',
@@ -582,6 +587,7 @@ Return 2 to 3 actionable suggestions: a mix of 'outfit_swap' (updating top/botto
 
   const items = await generateContentWithRetry(ai, {
     contents: prompt,
+    maxTokens: 1536,
     isValidJson: (parsed) =>
       Array.isArray(parsed) &&
       parsed.length > 0 &&
