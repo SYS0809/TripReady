@@ -1,4 +1,3 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
 const DAY_COLORS = ['#FF385C', '#008A05', '#0071C2', '#D97706', '#7C3AED', '#0F766E'];
 const HERO_IMAGES = [
@@ -27,183 +26,95 @@ export function getMapsConfig() {
   return { mapsApiKey };
 }
 
-function getGenAIClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    throw new AiHttpError(
-      503,
-      'GEMINI_API_KEY is not configured in this environment. Add it in Settings > Secrets (AI Studio) or your deployment Environment Variables.'
-    );
+const Type = { OBJECT: 'object', ARRAY: 'array', STRING: 'string', INTEGER: 'integer', NUMBER: 'number' } as const;
+
+function getAIClient() {
+  const apiKey = process.env.GROQ_API_KEY;
+  if (!apiKey || (process.env.AI_PROVIDER && process.env.AI_PROVIDER !== 'groq')) {
+    throw new AiHttpError(503, 'AI planning is not configured. Please try again later.');
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  return { apiKey, model: process.env.GROQ_MODEL || 'openai/gpt-oss-20b' };
 }
 
-function extractErrorDetails(error: unknown): {
-  status?: number;
-  code?: string;
-  message: string;
-} {
-  const errObj = error as Record<string, any> | undefined;
-  const rawMessage =
-    error instanceof Error
-      ? error.message
-      : typeof errObj?.message === 'string'
-        ? errObj.message
-        : 'AI request failed';
-
-  let parsedMessage = rawMessage;
-  let parsedStatus: number | undefined =
-    typeof errObj?.status === 'number' ? errObj.status : undefined;
-  let parsedCode: string | undefined =
-    typeof errObj?.code === 'string' ? errObj.code : undefined;
-
-  const trimmed = rawMessage.trim();
-  if (trimmed.startsWith('{')) {
-    try {
-      const json = JSON.parse(trimmed);
-      const inner = json?.error ?? json;
-      if (typeof inner?.message === 'string') parsedMessage = inner.message;
-      if (typeof inner?.code === 'number') parsedStatus = inner.code;
-      if (typeof inner?.status === 'string') parsedCode = inner.status;
-    } catch {
-      // Keep rawMessage if JSON.parse fails
-    }
+function matchesSchema(value: any, schema: any): boolean {
+  switch (schema.type) {
+    case 'object':
+      return value !== null && typeof value === 'object' && !Array.isArray(value) &&
+        (schema.required || []).every((key: string) => Object.prototype.hasOwnProperty.call(value, key)) &&
+        Object.entries(schema.properties || {}).every(([key, child]) =>
+          !Object.prototype.hasOwnProperty.call(value, key) || matchesSchema(value[key], child));
+    case 'array': return Array.isArray(value) && value.every(item => matchesSchema(item, schema.items));
+    case 'integer': return Number.isInteger(value);
+    case 'number': return typeof value === 'number' && Number.isFinite(value);
+    case 'string': return typeof value === 'string';
+    default: return false;
   }
-
-  return { status: parsedStatus, code: parsedCode, message: parsedMessage };
 }
 
-function isTransientHighDemandError(error: unknown): boolean {
-  const { status, code, message } = extractErrorDetails(error);
-  return (
-    status === 503 ||
-    status === 500 ||
-    status === 502 ||
-    status === 504 ||
-    code === 'UNAVAILABLE' ||
-    /503|UNAVAILABLE|high demand|overloaded|temporarily/i.test(message)
-  );
+class ProviderError extends Error {
+  constructor(public status: number) { super('Groq request failed (' + status + ')'); }
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const TEXT_MODEL_CASCADE = ['gemini-4-hydrogen', 'gemini-3.1-flash-lite'] as const;
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function generateContentWithRetry(
-  ai: GoogleGenAI,
-  request: {
-    contents: string;
-    config: Record<string, any>;
-    isValidJson?: (parsed: any) => boolean;
-  }
+  ai: ReturnType<typeof getAIClient>,
+  request: { contents: string; config: Record<string, any>; isValidJson?: (parsed: any) => boolean }
 ) {
-  let lastError: unknown;
-
-  for (const model of TEXT_MODEL_CASCADE) {
-    const maxAttempts = model === 'gemini-4-hydrogen' ? 1 : 2;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        const config =
-          model === 'gemini-4-hydrogen'
-            ? { ...request.config, thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-            : request.config;
-        const response = await ai.models.generateContent({
-          model,
-          contents: request.contents,
-          config,
-        });
-        const text = (response.text ?? '').trim();
-        const parsed = JSON.parse(text || 'null');
-        if (request.isValidJson && !request.isValidJson(parsed)) {
-          throw new Error(`Incomplete structured response from ${model}`);
-        }
-        return parsed;
-      } catch (err) {
-        lastError = err;
-        const transient =
-          isTransientHighDemandError(err) ||
-          (err instanceof Error &&
-            /Incomplete structured response|Unexpected end of JSON|Unexpected token/i.test(
-              err.message
-            ));
-        console.warn(
-          `Gemini call failed (model=${model}, attempt=${attempt}/${maxAttempts}, transient=${transient}):`,
-          extractErrorDetails(err).message
-        );
-        if (!transient) {
-          throw err;
-        }
-        if (attempt < maxAttempts) {
-          await sleep(750 * attempt + Math.floor(Math.random() * 250));
-        }
+  const schema = request.config.responseSchema;
+  // JSON object mode also supports the stylist's array via an envelope.
+  const wrapped = schema.type === 'array';
+  const outputSchema = wrapped
+    ? { type: 'object', properties: { items: schema }, required: ['items'] }
+    : schema;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + ai.apiKey, 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(45000),
+        body: JSON.stringify({
+          model: ai.model,
+          messages: [
+            { role: 'system', content: request.config.systemInstruction +
+              '\nReturn only a JSON object matching this schema: ' + JSON.stringify(outputSchema) },
+            { role: 'user', content: request.contents }
+          ],
+          response_format: { type: 'json_object' },
+          max_completion_tokens: 8192,
+        }),
+      });
+      if (!response.ok) throw new ProviderError(response.status);
+      const result = await response.json();
+      const choice = result.choices?.[0];
+      if (choice?.finish_reason !== 'stop') throw new AiHttpError(502, 'AI returned an incomplete response.');
+      const envelope = JSON.parse(choice.message.content);
+      const parsed = wrapped ? envelope?.items : envelope;
+      if (!matchesSchema(parsed, schema) || (request.isValidJson && !request.isValidJson(parsed))) {
+        throw new AiHttpError(502, 'AI returned an incomplete response.');
       }
+      return parsed;
+    } catch (error) {
+      const transient = error instanceof ProviderError && [500, 502, 503, 504].includes(error.status);
+      console.warn('Groq generation failed', { model: ai.model, attempt, status: error instanceof ProviderError ? error.status : undefined });
+      if (!transient || attempt === 2) throw error;
+      await sleep(750);
     }
   }
-
-  throw lastError;
+  throw new AiHttpError(503, 'AI planning is temporarily unavailable.');
 }
 
-export function normalizeGeminiHttpError(error: unknown): {
-  statusCode: number;
-  message: string;
-} {
-  if (error instanceof AiHttpError) {
-    return { statusCode: error.statusCode, message: error.message };
+// Retain the old export name temporarily for existing route imports.
+export function normalizeGeminiHttpError(error: unknown): { statusCode: number; message: string } {
+  if (error instanceof AiHttpError) return { statusCode: error.statusCode, message: error.message };
+  if (error instanceof ProviderError) {
+    if (error.status === 429) return { statusCode: 429, message: 'AI usage limit reached. Please try again later or create a starter trip.' };
+    if ([401, 402, 403, 404, 400].includes(error.status)) return { statusCode: 503, message: 'AI planning is unavailable. Please create a starter trip or try again later.' };
+    if (error.status >= 500) return { statusCode: 503, message: 'AI service is temporarily unavailable. Please try again later.' };
   }
-
-  const { status, code, message } = extractErrorDetails(error);
-  if (message.includes('GEMINI_API_KEY')) {
-    return {
-      statusCode: 503,
-      message:
-        'GEMINI_API_KEY is not configured in this environment. Add it in Settings > Secrets (AI Studio) or your deployment Environment Variables.',
-    };
-  }
-  if (
-    status === 503 ||
-    code === 'UNAVAILABLE' ||
-    /503|UNAVAILABLE|high demand|overloaded/i.test(message)
-  ) {
-    return {
-      statusCode: 503,
-      message:
-        'Gemini AI is temporarily experiencing high demand. Please wait a few seconds and try again.',
-    };
-  }
-  if (
-    status === 429 ||
-    code === 'RESOURCE_EXHAUSTED' ||
-    /429|RESOURCE_EXHAUSTED/i.test(message)
-  ) {
-    return {
-      statusCode: 429,
-      message: 'Gemini API rate limit reached. Please wait a moment and try again.',
-    };
-  }
-  if (
-    status === 403 ||
-    status === 400 ||
-    code === 'PERMISSION_DENIED' ||
-    /403|PERMISSION_DENIED|API_KEY_INVALID/i.test(message)
-  ) {
-    return {
-      statusCode: status === 400 ? 400 : 403,
-      message:
-        'Gemini API authentication failed. Verify GEMINI_API_KEY in Settings > Secrets or deployment Environment Variables.',
-    };
-  }
-
-  return {
-    statusCode: 500,
-    message: message || 'AI request failed. Please try again.',
-  };
+  if (error instanceof SyntaxError) return { statusCode: 502, message: 'AI returned an invalid response. Please try again.' };
+  if (error instanceof Error && ['TimeoutError', 'AbortError'].includes(error.name)) return { statusCode: 504, message: 'AI planning timed out. Please try again.' };
+  return { statusCode: 502, message: 'AI request failed. Please try again.' };
 }
 
 export async function generateTripPlan(body: Record<string, any>) {
@@ -224,7 +135,7 @@ export async function generateTripPlan(body: Record<string, any>) {
     throw new AiHttpError(400, 'Start date and end date are required.');
   }
 
-  const ai = getGenAIClient();
+  const ai = getAIClient();
   const travelerNames: string[] =
     Array.isArray(travelers) && travelers.length > 0
       ? travelers.map((t: unknown) => String(t).trim()).filter(Boolean)
@@ -632,7 +543,7 @@ export async function generateStylistSuggestions(body: Record<string, any>) {
     throw new AiHttpError(400, 'Stylist prompt is required.');
   }
 
-  const ai = getGenAIClient();
+  const ai = getAIClient();
   const prompt = `You are a travel wardrobe stylist and packing gear specialist.
 Destination: ${destination || 'Malaysia'} (Day ${dayNumber || 1}: ${city || ''})
 Weather forecast: ${JSON.stringify(weather || {})}
