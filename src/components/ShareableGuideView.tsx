@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { BudgetSummary, ReadinessBreakdown, Trip } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
+import { TripImage } from './TripImage';
 
 interface ShareableGuideViewProps {
   trip: Trip;
@@ -130,10 +131,9 @@ export const ShareableGuideView: React.FC<ShareableGuideViewProps> = ({
       <article className="space-y-8">
         <header className="rounded-2xl overflow-hidden border border-[#EBEBEB] bg-white">
           <div className="aspect-[16/9] w-full relative bg-[#F7F7F7]">
-            <img
+            <TripImage
               src={trip.coverImageUrl}
               alt={trip.title}
-              referrerPolicy="no-referrer"
               className="w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />

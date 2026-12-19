@@ -84,24 +84,18 @@ const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
           currency,
         }),
       });
-      const rawText = await res.text();
-      let data: Record<string, any> = {};
-      try {
-        data = rawText ? JSON.parse(rawText) : {};
-      } catch {
-        data = { error: rawText };
-      }
-      if (!res.ok) {
-        throw new Error(data.error || 'Could not generate trip.');
-      }
-      if (!data.trip) {
-        throw new Error('Unexpected response from AI trip generator.');
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.trip) {
+        setError(typeof data?.error === 'string' && data.error.trim()
+          ? data.error
+          : 'Could not generate your trip. Try again or choose Create starter trip.');
+        return;
       }
       onCreateTrip(data.trip);
       onClose();
-    } catch (err) {
+    } catch {
       if (controller.signal.aborted) return;
-      setError(err instanceof Error ? err.message : 'Failed to generate trip.');
+      setError('Could not connect to AI trip planning. Check your connection, or choose Create starter trip.');
     } finally {
       pendingRequest.current = null;
       setLoading(false);
@@ -124,7 +118,7 @@ const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
       startDate,
       endDate,
       styleVibe: tripPreferences,
-      coverImageUrl: '/src/assets/images/malaysia_kl_skyline_1795947744536.jpg',
+      coverImageUrl: '',
       budgetCapUsd: Number(budgetCapUsd) || 2500,
       displayCurrency: currency,
       companions: names.map((name, i) => ({
@@ -142,8 +136,7 @@ const PlanTripModalContent: React.FC<PlanTripModalProps> = ({
           city: destination.trim(),
           headline: `Day 1 Arrival in ${destination.trim()}`,
           color: DAY_COLORS[0],
-          heroImageUrl:
-            '/src/assets/images/penang_georgetown_street_1795947743100.jpg',
+          heroImageUrl: '',
           weather: {
             condition: 'Partly Cloudy',
             highC: 24,

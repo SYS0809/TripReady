@@ -21,3 +21,6 @@ jobs:
       - name: API type-check
         if: ${{ !cancelled() }}
         run: bunx --no-install tsc --noEmit -p api/tsconfig.json --types node
+
+      - name: Trip reliability regression tests
+        run: bun run test

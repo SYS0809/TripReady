@@ -1,3 +1,4 @@
+import { TripImage } from './TripImage';
 import {
   ArrowRight,
   CalendarDays,
@@ -141,7 +142,7 @@ export function HomePage({ trips, onOpenTrip, onPlanTrip }: HomePageProps) {
                 onClick={() => onOpenTrip(trip.id)}
                 className="group overflow-hidden rounded-2xl border border-[#ebe9e5] bg-white text-left transition hover:-translate-y-1 hover:shadow-lg"
               >
-                <img
+                <TripImage
                   src={trip.coverImageUrl}
                   alt=""
                   className="h-44 w-full object-cover"

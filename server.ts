@@ -7,7 +7,7 @@ import {
   generateStylistSuggestions,
   generateTripPlan,
   getMapsConfig,
-  normalizeGeminiHttpError,
+  normalizeAiHttpError,
 } from './api/_lib/tripAi.js';
 
 dotenv.config();
@@ -31,8 +31,7 @@ async function startServer() {
       const trip = await generateTripPlan(req.body ?? {});
       res.json({ trip });
     } catch (err) {
-      console.error('Express /api/ai/generate-trip error:', err);
-      const { statusCode, message } = normalizeGeminiHttpError(err);
+      const { statusCode, message } = normalizeAiHttpError(err, 'itinerary');
       res.status(statusCode).json({ error: message });
     }
   });
@@ -42,8 +41,7 @@ async function startServer() {
       const suggestions = await generateStylistSuggestions(req.body ?? {});
       res.json({ suggestions });
     } catch (err) {
-      console.error('Express /api/ai/stylist error:', err);
-      const { statusCode, message } = normalizeGeminiHttpError(err);
+      const { statusCode, message } = normalizeAiHttpError(err, 'stylist');
       res.status(statusCode).json({ error: message });
     }
   });
