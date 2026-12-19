@@ -100,7 +100,7 @@ async function generateContentWithRetry(
           ],
           response_format: { type: 'json_object' },
           ...(ai.provider === 'groq' ? { max_completion_tokens: wrapped ? 2048 : 8192 } : { max_tokens: wrapped ? 2048 : 8192 }),
-          reasoning_effort: 'low',
+          ...(ai.provider === 'groq' && ai.model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
         }),
       });
       if (!response.ok) throw new ProviderError(response.status);
