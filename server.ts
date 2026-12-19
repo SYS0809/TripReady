@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
+import placeReference from './api/places/reference.js';
 import { createServer as createViteServer } from 'vite';
 import {
   generateStylistSuggestions,
@@ -20,6 +21,8 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/places/reference', placeReference);
 
   app.get('/api/maps-config', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

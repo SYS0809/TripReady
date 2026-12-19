@@ -1,3 +1,4 @@
+import { stopPlace, usePlaceReference } from '../utils/placeReference';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   APIProvider,
@@ -128,22 +129,20 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
     );
   }, [days, activeDayNumber]);
 
-  const selectedStop = useMemo(
-    () => visibleStops.find((item) => item.stop.id === selectedStopId) ?? null,
-    [visibleStops, selectedStopId]
-  );
-
-  const activeInfoStop = useMemo(
-    () =>
-      visibleStops.find((item) => item.stop.id === (infoStopId || selectedStopId)) ??
-      null,
-    [visibleStops, infoStopId, selectedStopId]
-  );
-
-  const defaultCenter = useMemo(() => {
-    const first = visibleStops[0]?.stop;
-    return first ? { lat: first.lat, lng: first.lng } : { lat: 3.1579, lng: 101.7116 };
-  }, [visibleStops]);
+  const focus = visibleStops.find(item => item.stop.id === (selectedStopId || infoStopId));
+  const reference = usePlaceReference(focus ? stopPlace(focus.stop, focus.city) : undefined);
+  const pins = useMemo(() => visibleStops.flatMap(item => {
+    if (!item.stop.countryCode) return [item];
+    return item.stop.id === focus?.stop.id && reference
+      ? [{ ...item, stop: { ...item.stop, lat: reference.lat, lng: reference.lng } }]
+      : [];
+  }), [visibleStops, focus?.stop.id, reference]);
+  const selectedStop = pins.find(item => item.stop.id === selectedStopId) || null;
+  const activeInfoStop = pins.find(item => item.stop.id === (infoStopId || selectedStopId)) || null;
+  const plottedDays = useMemo(() => days.map(day => ({ ...day, stops: pins
+    .filter(pin => pin.dayNumber === day.dayNumber).map(pin => pin.stop) })), [days, pins]);
+  const first = pins[0]?.stop;
+  const defaultCenter = first ? { lat: first.lat, lng: first.lng } : { lat: 0, lng: 0 };
 
   useEffect(() => {
     if (selectedStopId) {
@@ -201,12 +200,21 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
         })}
       </div>
 
+      {focus?.stop.countryCode && (
+        <p className="mt-16 px-3 py-1 text-xs text-slate-700">
+          {reference ? 'Showing independently sourced location.' : reference === undefined ? 'Checking the selected location…' : 'Location could not be verified. '}
+          <a className="underline" target="_blank" rel="noreferrer"
+            href={'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(focus.stop.locationName + ', ' + (focus.stop.city || focus.city))}>
+            Search by name in Google Maps
+          </a>
+        </p>
+      )}
       {/* Google Map Canvas */}
       {mapsApiKey && !mapsAuthError ? (
         <APIProvider apiKey={mapsApiKey} language="en" region="US">
           <GoogleMap
             defaultCenter={defaultCenter}
-            defaultZoom={7}
+            defaultZoom={first ? 7 : 2}
             mapId="DEMO_MAP_ID"
             gestureHandling="greedy"
             disableDefaultUI={false}
@@ -217,12 +225,12 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
             style={{ width: '100%', height: '100%' }}
           >
             <RoutePolylinesLayer
-              days={days}
+              days={plottedDays}
               activeDayNumber={activeDayNumber}
               selectedStop={selectedStop}
             />
 
-            {visibleStops.map((item) => {
+            {pins.map((item) => {
               const isSelected = item.stop.id === selectedStopId;
               const pinBg = isSelected ? '#FF385C' : item.dayColor;
               return (
@@ -300,13 +308,13 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
               <div className="min-w-0">
                 <p className="font-display text-sm font-bold text-[#222222]">
                   {mapsAuthError
-                    ? 'Interactive Map Key Not Authorized for This Domain'
-                    : 'Interactive Map Key Not Configured'}
+                    ? 'The interactive map couldn’t load'
+                    : 'The interactive map isn’t available here'}
                 </p>
                 <p className="text-xs text-[#717171] mt-1 leading-relaxed">
                   {mapsAuthError
-                    ? 'Ensure your GOOGLE_MAPS_API_KEY allows this domain referrer in Google Cloud Console. Use the interactive stop links below to open pins directly in Google Maps.'
-                    : 'Add VITE_GOOGLE_MAPS_API_KEY or GOOGLE_MAPS_API_KEY in your deployment environment variables and redeploy to render live map tiles.'}
+                    ? 'You can still search for each stop by name in Google Maps using the links below.'
+                    : 'Use the links below to search for your stops in Google Maps. No in-app key is needed for these links.'}
                 </p>
               </div>
             </div>
@@ -316,7 +324,7 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
             {visibleStops.map((item) => {
               const isSelected = item.stop.id === selectedStopId;
               const mapsHref = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
-                `${item.stop.lat},${item.stop.lng}`
+                `${item.stop.locationName}, ${item.stop.city || item.city}`
               )}`;
               return (
                 <div
@@ -340,11 +348,7 @@ export const TripMapPanel: React.FC<TripMapPanelProps> = ({
                         {item.stop.title}
                       </p>
                       <p className="text-[11px] text-[#717171] truncate">
-                        Day {item.dayNumber} · {item.stop.locationName} (
-                        <span className="font-mono-tabular">
-                          {item.stop.lat.toFixed(3)}, {item.stop.lng.toFixed(3)}
-                        </span>
-                        )
+                        Day {item.dayNumber} · {item.stop.locationName}
                       </p>
                     </div>
                   </div>

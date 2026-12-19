@@ -19,6 +19,7 @@ import type {
 } from '../types/trip';
 import { formatDateRange, formatMoney } from '../utils/tripLogic';
 import { TripImage } from './TripImage';
+import { cityPlace, dayPhotoCandidates } from '../utils/placeReference';
 
 interface OverviewViewProps {
   trip: Trip;
@@ -37,6 +38,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onFocusDayOnMap,
   onOpenStylist,
 }) => {
+  const dayPhotos = React.useMemo(() => dayPhotoCandidates(trip.days), [trip.days]);
   return (
     <div className="space-y-8 pb-12">
       {/* Editorial Hero Banner */}
@@ -44,10 +46,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <div className="aspect-[4/3] sm:aspect-[16/9] w-full relative">
           <TripImage
             src={trip.coverImageUrl}
+            place={cityPlace(trip.days[0])}
             alt={`${trip.destination} editorial cover`}
             className="w-full h-full object-cover"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
+          <div className="absolute inset-0 pointer-events-none bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
           <div className="absolute bottom-0 inset-x-0 p-5 sm:p-7 text-white">
             <p className="text-xs font-medium text-white/85">
               {trip.destination} · {formatDateRange(trip.startDate, trip.endDate)} ·{' '}
@@ -261,7 +264,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {trip.days.map((day) => {
+          {trip.days.map((day, index) => {
             const WeatherIcon =
               day.weather.condition === 'Tropical Showers'
                 ? CloudRain
@@ -276,6 +279,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <div className="aspect-[4/3] w-full relative overflow-hidden bg-[#F7F7F7]">
                   <TripImage
                     src={day.heroImageUrl}
+                    key={JSON.stringify(dayPhotos[index])}
+                    dayPlaces={dayPhotos[index]}
                     alt={`${day.city} Day ${day.dayNumber}`}
                     className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-200"
                   />

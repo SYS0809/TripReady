@@ -16,6 +16,6 @@ Implement the requested changes and run checks appropriate to the change. The pr
 
 Check the relevant flows in the local browser, including mobile layout when the change affects responsive UI. Preserve existing local trip data. Capture screenshots when useful or requested. For a guided walkthrough, make the browser visible and pause the cursor for three seconds over new features if the user requests that pacing. Explain what is implemented and any limitations.
 
-The local Gemini and Google Maps keys may be unset. Never disclose credentials. Report any functionality that cannot be verified. The starter-trip flow currently contains example data; check current implementation before characterizing it.
+The local Groq, Cloudflare Workers AI, and Google Maps credentials may be unset. Never disclose credentials. Report any functionality that cannot be verified. The starter-trip flow currently contains example data; check current implementation before characterizing it.
 
 Get explicit user approval before committing, pushing, merging, or changing production. A request to create a PR on a feature branch authorizes the commits and pushes needed for that PR, but does not authorize merging or deployment to production.

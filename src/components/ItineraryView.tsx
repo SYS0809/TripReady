@@ -1,3 +1,5 @@
+import { TripImage } from './TripImage';
+import { stopPlace } from '../utils/placeReference';
 import React, { useState } from 'react';
 import {
   ChevronDown,
@@ -239,6 +241,8 @@ export const ItineraryView: React.FC<ItineraryViewProps> = ({
                               : 'border-[#EBEBEB] bg-white hover:border-[#CCCCCC]'
                           }`}
                         >
+                          <TripImage place={stopPlace(stop, day.city)} alt={stop.locationName}
+                            showLocationStatus className="mb-3 h-32 w-full overflow-hidden rounded-lg sm:h-40" />
                           <div className="flex items-start justify-between gap-3">
                             <button
                               type="button"
